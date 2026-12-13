@@ -21,6 +21,7 @@ public partial class MainWindow : Window
     // Ek ozellikler
     private readonly Settings _settings;
     private TrayIcon? _tray;
+    private TaskbarWidget? _taskbarWidget;
     private HotKeys? _hotkeys;
     private readonly DispatcherTimer _batteryTimer;
     private readonly DispatcherTimer _deviceChangeTimer;
@@ -586,6 +587,8 @@ public partial class MainWindow : Window
         _hotkeys = null;
         _tray?.Dispose();
         _tray = null;
+        _taskbarWidget?.Dispose();
+        _taskbarWidget = null;
         _device?.Dispose();
         _device = null;
         ToastWindow.CloseCurrent();
@@ -617,11 +620,15 @@ public partial class MainWindow : Window
             _tray.ProfileRequested += slot => _ = ApplyProfileAsync(slot, "tepsi");
             _tray.AutostartToggled += on => SetAutostart(on);
             _tray.MinimizeToTrayToggled += on => SetMinimizeToTray(on);
+            _tray.TaskbarWidgetToggled += SetTaskbarWidget;
+            _tray.TaskbarFieldToggled += ToggleTaskbarField;
         }
         catch (Exception ex)
         {
             Log("TRAY ERROR -> " + ex.Message);
         }
+
+        ApplyTaskbarWidget();
 
         try
         {
@@ -668,8 +675,97 @@ public partial class MainWindow : Window
         Close();
     }
 
+    private void ApplyTaskbarWidget()
+    {
+        if (_settings.TaskbarWidgetFields == TaskbarFields.None)
+        {
+            _settings.TaskbarWidgetFields = TaskbarFields.All;
+        }
+
+        _tray?.SetTaskbarWidget(_settings.ShowTaskbarWidget, _settings.TaskbarWidgetFields);
+        if (!_settings.ShowTaskbarWidget)
+        {
+            _taskbarWidget?.Dispose();
+            _taskbarWidget = null;
+            _tray?.SetIconVisible(true);
+            return;
+        }
+
+        if (_taskbarWidget is not null)
+        {
+            return;
+        }
+
+        try
+        {
+            var res = Application.GetResourceStream(new Uri("pack://application:,,,/razerlite.ico"));
+            using var stream = res!.Stream;
+            using var icon = new System.Drawing.Icon(stream);
+            var widget = new TaskbarWidget(icon);
+            widget.Clicked += () => Dispatcher.BeginInvoke(ShowFromTray);
+            widget.MenuRequested += () => Dispatcher.BeginInvoke(() => _tray?.ShowMenu(System.Windows.Forms.Cursor.Position));
+            // Serit gorunurken tepsi ikonu gereksiz; gorunmezse (dikey cubuk, Explorer yok) programa tepsiden ulasilir.
+            widget.ShownChanged += shown => Dispatcher.BeginInvoke(() =>
+            {
+                if (ReferenceEquals(_taskbarWidget, widget))
+                {
+                    _tray?.SetIconVisible(!shown);
+                }
+            });
+            widget.SetFields(_settings.TaskbarWidgetFields);
+            _taskbarWidget = widget;
+            UpdateTaskbarWidget();
+        }
+        catch (Exception ex)
+        {
+            Log("TASKBAR WIDGET ERROR -> " + ex.Message);
+            _tray?.SetIconVisible(true);
+        }
+    }
+
+    private void ToggleTaskbarField(TaskbarFields field)
+    {
+        var next = _settings.TaskbarWidgetFields ^ field;
+        if (next == TaskbarFields.None)
+        {
+            // Son alan kapatilamaz; seridi kaldirmak icin "gizle" kullanilir.
+            return;
+        }
+
+        _settings.TaskbarWidgetFields = next;
+        _settings.Save();
+        _taskbarWidget?.SetFields(next);
+        _tray?.SetTaskbarWidget(_settings.ShowTaskbarWidget, next);
+        Log($"GOREV CUBUGU ALANLARI -> {next}");
+    }
+
+    private void SetTaskbarWidget(bool on)
+    {
+        _settings.ShowTaskbarWidget = on;
+        _settings.Save();
+        Log($"GOREV CUBUGU SERIDI -> {(on ? "ACIK" : "KAPALI")}");
+        SyncSettingsUi();
+        ApplyTaskbarWidget();
+    }
+
+    private void UpdateTaskbarWidget()
+    {
+        if (_taskbarWidget is null)
+        {
+            return;
+        }
+
+        _taskbarWidget.SetValues(
+            _device is not null,
+            _lastDpi > 0 ? _lastDpi : null,
+            _lastHz > 0 ? _lastHz : null,
+            _lastBattery?.Percent,
+            _lastBattery?.Charging == true);
+    }
+
     private void UpdateTrayToolTip()
     {
+        UpdateTaskbarWidget();
         if (_tray is null)
         {
             return;
@@ -714,11 +810,13 @@ public partial class MainWindow : Window
         {
             AutostartCheck.IsChecked = _settings.StartWithWindows;
             TrayCheck.IsChecked = _settings.MinimizeToTray;
+            TaskbarWidgetCheck.IsChecked = _settings.ShowTaskbarWidget;
             LowBatteryCheck.IsChecked = _settings.LowBatteryWarn;
             AutoUpdateCheck.IsChecked = _settings.AutoCheckUpdates;
             DebugLogSwitch.IsChecked = _settings.ShowDebugLog;
             ApplyDebugLogVisibility(_settings.ShowDebugLog);
             _tray?.SetChecks(_settings.StartWithWindows, _settings.MinimizeToTray);
+            _tray?.SetTaskbarWidget(_settings.ShowTaskbarWidget, _settings.TaskbarWidgetFields);
         }
         finally
         {
@@ -771,6 +869,16 @@ public partial class MainWindow : Window
     private void TrayCheck_Changed(object sender, RoutedEventArgs e)
     {
         SetMinimizeToTray(TrayCheck.IsChecked == true);
+    }
+
+    private void TaskbarWidgetCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_syncingUi)
+        {
+            return;
+        }
+
+        SetTaskbarWidget(TaskbarWidgetCheck.IsChecked == true);
     }
 
     private void LowBatteryCheck_Changed(object sender, RoutedEventArgs e)

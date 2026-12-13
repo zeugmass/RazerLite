@@ -13,6 +13,8 @@ internal sealed class TrayIcon : IDisposable
     private readonly WF.ToolStripMenuItem _profilesHeader;
     private readonly WF.ToolStripMenuItem _autostartItem;
     private readonly WF.ToolStripMenuItem _minimizeItem;
+    private readonly WF.ToolStripMenuItem _widgetItem;
+    private readonly WF.ToolStripMenuItem _widgetShowItem;
     private readonly List<WF.ToolStripItem> _profileItems = new();
 
     public event Action? ShowRequested;
@@ -20,13 +22,16 @@ internal sealed class TrayIcon : IDisposable
     public event Action<int>? ProfileRequested;
     public event Action<bool>? AutostartToggled;
     public event Action<bool>? MinimizeToTrayToggled;
+    public event Action<bool>? TaskbarWidgetToggled;
+    public event Action<TaskbarFields>? TaskbarFieldToggled;
 
     public TrayIcon(Icon icon, string title)
     {
-        _menu = new WF.ContextMenuStrip
+        _menu = new ToolWindowMenu
         {
             Renderer = new DarkRenderer(),
             ShowImageMargin = false,
+            ShowCheckMargin = true,
             Font = new Font("Segoe UI", 9.5f),
         };
 
@@ -38,6 +43,32 @@ internal sealed class TrayIcon : IDisposable
         _profilesHeader = new WF.ToolStripMenuItem("Profiller") { Enabled = false };
         _menu.Items.Add(_profilesHeader);
         _menu.Items.Add(new WF.ToolStripSeparator());
+
+        var widgetMenu = new ToolWindowDropDownMenu
+        {
+            Renderer = new DarkRenderer(),
+            ShowImageMargin = false,
+            ShowCheckMargin = true,
+            Font = _menu.Font,
+        };
+        _widgetShowItem = new WF.ToolStripMenuItem("Görev çubuğunda göster");
+        _widgetShowItem.Click += (_, _) => TaskbarWidgetToggled?.Invoke(!_widgetShowItem.Checked);
+        widgetMenu.Items.Add(_widgetShowItem);
+        widgetMenu.Items.Add(new WF.ToolStripSeparator());
+        foreach (var (label, field) in new[]
+                 {
+                     ("DPI", TaskbarFields.Dpi),
+                     ("Polling hızı", TaskbarFields.Polling),
+                     ("Şarj", TaskbarFields.Battery),
+                 })
+        {
+            var item = new WF.ToolStripMenuItem(label) { Tag = field };
+            item.Click += (_, _) => TaskbarFieldToggled?.Invoke(field);
+            widgetMenu.Items.Add(item);
+        }
+
+        _widgetItem = new WF.ToolStripMenuItem("Görev çubuğu göstergesi") { DropDown = widgetMenu };
+        _menu.Items.Add(_widgetItem);
 
         _autostartItem = new WF.ToolStripMenuItem("Windows ile başlat") { CheckOnClick = true };
         _autostartItem.CheckedChanged += (_, _) => AutostartToggled?.Invoke(_autostartItem.Checked);
@@ -61,6 +92,36 @@ internal sealed class TrayIcon : IDisposable
         };
         _icon.DoubleClick += (_, _) => ShowRequested?.Invoke();
     }
+
+    /// <summary>Gorev cubugu seridi gorunurken tepsi ikonu gizlenir; menuye seritten ulasilir.</summary>
+    public void SetIconVisible(bool visible)
+    {
+        _icon.Visible = visible;
+    }
+
+    public void SetTaskbarWidget(bool shown, TaskbarFields fields)
+    {
+        _widgetShowItem.Checked = shown;
+        foreach (var item in _widgetItem.DropDownItems.OfType<WF.ToolStripMenuItem>())
+        {
+            if (item.Tag is TaskbarFields field)
+            {
+                item.Checked = fields.HasFlag(field);
+                item.Enabled = shown;
+            }
+        }
+    }
+
+    /// <summary>Menuyu gorev cubugu seridinden acar.</summary>
+    public void ShowMenu(Point screen)
+    {
+        _menu.Show(screen);
+        // Menu disari tiklaninca uygulamanin odak kaybindan kapanir; arka plandaki uygulama odagi hic almadigi icin kapanmaz.
+        SetForegroundWindow(_menu.Handle);
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hwnd);
 
     public void SetToolTip(string text)
     {
@@ -122,10 +183,45 @@ internal sealed class TrayIcon : IDisposable
         _menu.Dispose();
     }
 
+    private const int WS_EX_TOOLWINDOW = 0x80;
+
+    /// <summary>One getirilse bile gorev cubugunda dugme acmayan menu.</summary>
+    private sealed class ToolWindowMenu : WF.ContextMenuStrip
+    {
+        protected override WF.CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= WS_EX_TOOLWINDOW;
+                return cp;
+            }
+        }
+    }
+
+    private sealed class ToolWindowDropDownMenu : WF.ToolStripDropDownMenu
+    {
+        protected override WF.CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= WS_EX_TOOLWINDOW;
+                return cp;
+            }
+        }
+    }
+
     private sealed class DarkRenderer : WF.ToolStripProfessionalRenderer
     {
         public DarkRenderer() : base(new DarkColors())
         {
+        }
+
+        protected override void OnRenderArrow(WF.ToolStripArrowRenderEventArgs e)
+        {
+            e.ArrowColor = e.Item?.Enabled == false ? Color.FromArgb(140, 140, 140) : Color.White;
+            base.OnRenderArrow(e);
         }
 
         protected override void OnRenderItemText(WF.ToolStripItemTextRenderEventArgs e)

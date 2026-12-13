@@ -1060,6 +1060,22 @@
                                 </DockPanel>
                             </CheckBox>
                         </ContentControl>
+                        <ContentControl Style="{StaticResource DeepCardHost}" Margin="9">
+                            <CheckBox x:Name="TaskbarWidgetCheck" Checked="TaskbarWidgetCheck_Changed" Unchecked="TaskbarWidgetCheck_Changed"
+                                      ToolTip="Görev çubuğunda saatin solunda RazerLite ikonu ile DPI, polling hızı ve şarjı gösterir.&#x0a;Göstergeye sağ tıklayarak hangi değerlerin görüneceğini seçebilirsin.">
+                                <DockPanel>
+                                    <Border Style="{StaticResource IconTileDeep}">
+                                        <Viewbox Width="20" Height="20">
+                                            <Canvas Width="24" Height="24"><Path Style="{StaticResource GlowIcon}" Data="{StaticResource IcoWindows}"/></Canvas>
+                                        </Viewbox>
+                                    </Border>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock Text="Görev çubuğunda göster" Style="{StaticResource DeepTitle}" FontSize="15"/>
+                                        <TextBlock Text="DPI, polling ve şarj. Sağ tık: değerleri seç." Style="{StaticResource DeepSub}"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </CheckBox>
+                        </ContentControl>
                     </UniformGrid>
 
                     <ContentControl x:Name="DebugLogPanel" Grid.Row="2" Style="{StaticResource DeepCardHost}" Padding="18,14,18,18">

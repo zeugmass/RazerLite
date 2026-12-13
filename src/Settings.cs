@@ -52,6 +52,12 @@ public sealed class Settings
     public bool LastLinkWired { get; set; }
 
     public bool MinimizeToTray { get; set; } = true;
+
+    /// <summary>Gorev cubugunda bildirim alaninin solunda DPI / polling seridi.</summary>
+    public bool ShowTaskbarWidget { get; set; } = true;
+
+    /// <summary>Gorev cubugu seridinde gosterilen alanlar (en az biri secili tutulur).</summary>
+    public TaskbarFields TaskbarWidgetFields { get; set; } = TaskbarFields.All;
     public bool StartWithWindows { get; set; }
     public bool ShowDebugLog { get; set; } = true;
 
@@ -285,6 +291,10 @@ internal static class Autostart
     /// </summary>
     public static bool RelocateAndExitCurrent(IReadOnlyList<string> args)
     {
+#if DEBUG
+        // Gelistirme build'i kurulu surumu ezmesin ve onu baslatip kapanmasin.
+        return false;
+#else
         var current = Environment.ProcessPath;
         if (string.IsNullOrWhiteSpace(current) || IsInstalledLocation(current))
         {
@@ -315,6 +325,7 @@ internal static class Autostart
         App.ReleaseSingleInstance();
         Process.Start(new ProcessStartInfo(InstalledExe, forward) { UseShellExecute = false });
         return true;
+#endif
     }
 
     private static bool ShouldReplaceInstall(string source)
