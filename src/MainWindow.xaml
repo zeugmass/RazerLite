@@ -20,7 +20,8 @@
         SourceInitialized="Window_SourceInitialized"
         ContentRendered="Window_ContentRendered"
         StateChanged="Window_StateChanged"
-        Closing="Window_Closing">
+        Closing="Window_Closing"
+        PreviewKeyDown="Window_PreviewKeyDown">
 
     <!-- Tek parca ust cubuk: Windows cubugu yok; surukleme ve kenardan boyutlandirma WindowChrome'dan -->
     <WindowChrome.WindowChrome>
@@ -503,7 +504,7 @@
                                                 <Viewbox Width="12" Height="12" Margin="0,0,7,0">
                                                     <Canvas Width="24" Height="24"><Path Style="{StaticResource IconAccent}" Data="{StaticResource IcoBolt}"/></Canvas>
                                                 </Viewbox>
-                                                <TextBlock Text="Hızlı geçiş: Ctrl+Alt+1…5" Foreground="{StaticResource Text2Brush}" FontSize="12"/>
+                                                <TextBlock x:Name="QuickSwitchText" Text="Hızlı geçiş: Ctrl+Alt+1…5" Foreground="{StaticResource Text2Brush}" FontSize="12"/>
                                             </StackPanel>
                                         </Border>
                                         <Viewbox Style="{StaticResource DeepIcon}">
@@ -976,6 +977,8 @@
                 <Grid Visibility="{Binding IsChecked, ElementName=NavSettings, Converter={StaticResource BoolToVis}}">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="18"/>
+                        <RowDefinition Height="Auto"/>
                         <RowDefinition x:Name="DebugGapRow" Height="18"/>
                         <RowDefinition x:Name="DebugBodyRow" Height="*"/>
                     </Grid.RowDefinitions>
@@ -1046,7 +1049,7 @@
                         </ContentControl>
                         <ContentControl Style="{StaticResource DeepCardHost}" Padding="18,16" Margin="9">
                             <CheckBox x:Name="AutoUpdateCheck" Checked="AutoUpdateCheck_Changed" Unchecked="AutoUpdateCheck_Changed"
-                                      ToolTip="Açılışta GitHub'da yeni RazerLite sürümü var mı bakar (günde en fazla bir kez)">
+                                      ToolTip="Her açılışta GitHub'da yeni RazerLite sürümü var mı bakar; varsa sağ altta bildirim çıkar">
                                 <DockPanel>
                                     <Border Style="{StaticResource IconTileDeep}">
                                         <Viewbox Width="20" Height="20">
@@ -1055,7 +1058,7 @@
                                     </Border>
                                     <StackPanel VerticalAlignment="Center">
                                         <TextBlock Text="Güncellemeleri otomatik denetle" Style="{StaticResource DeepTitle}" FontSize="15"/>
-                                        <TextBlock Text="Yeni sürüm varsa Hakkında'da yeşil nokta çıkar." Style="{StaticResource DeepSub}"/>
+                                        <TextBlock Text="Her açılışta bakar; yeni sürüm varsa sağ altta bildirir." Style="{StaticResource DeepSub}"/>
                                     </StackPanel>
                                 </DockPanel>
                             </CheckBox>
@@ -1078,7 +1081,29 @@
                         </ContentControl>
                     </UniformGrid>
 
-                    <ContentControl x:Name="DebugLogPanel" Grid.Row="2" Style="{StaticResource DeepCardHost}" Padding="18,14,18,18">
+                    <ContentControl Grid.Row="2" Style="{StaticResource DeepCardHost}" Padding="18,16">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,12">
+                                <Button x:Name="HotkeyResetButton" DockPanel.Dock="Right" Style="{StaticResource DeepButton}" Height="36" Padding="12,0"
+                                        ToolTip="Profil kısayollarını Ctrl+Alt+1…5 yapar" Click="HotkeyResetButton_Click">
+                                    <TextBlock Text="Varsayılana dön" FontSize="13"/>
+                                </Button>
+                                <Border Style="{StaticResource IconTileDeep}">
+                                    <Viewbox Width="20" Height="20">
+                                        <Canvas Width="24" Height="24"><Path Style="{StaticResource GlowIcon}" Data="{StaticResource IcoBolt}"/></Canvas>
+                                    </Viewbox>
+                                </Border>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="Profil kısayolları" Style="{StaticResource DeepTitle}" FontSize="15"/>
+                                    <TextBlock Text="Kutuya tıkla, yeni tuşlara bas. Kaldırmak için Delete." Style="{StaticResource DeepSub}"/>
+                                </StackPanel>
+                            </DockPanel>
+                            <UniformGrid x:Name="HotkeyRows" Columns="5"/>
+                            <TextBlock x:Name="HotkeyStatusText" Style="{StaticResource DeepSub}" Margin="0,10,0,0" TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </ContentControl>
+
+                    <ContentControl x:Name="DebugLogPanel" Grid.Row="4" Style="{StaticResource DeepCardHost}" Padding="18,14,18,18">
                         <DockPanel>
                             <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
                                 <Button x:Name="DiagnosticsLogButton" DockPanel.Dock="Right" Style="{StaticResource DeepButton}" Height="36" Padding="12,0"
@@ -1220,11 +1245,11 @@
                                         <TextBlock Text="Kısayollar" Style="{StaticResource DeepTitle}" FontSize="14"/>
                                         <Grid Margin="0,10,0,0">
                                             <TextBlock Text="Profil 1…5'e geç" Foreground="{StaticResource Text2Brush}" FontSize="13"/>
-                                            <TextBlock Text="Ctrl + Alt + 1…5" Foreground="{StaticResource AccentBrush}" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Right"/>
+                                            <TextBlock x:Name="AboutHotkeyText" Text="Ctrl + Alt + 1…5" Foreground="{StaticResource AccentBrush}" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Right"/>
                                         </Grid>
                                         <Grid Margin="0,8,0,0">
                                             <TextBlock Text="Hızlı menü" Foreground="{StaticResource Text2Brush}" FontSize="13"/>
-                                            <TextBlock Text="Tepsi simgesine sağ tık" Foreground="{StaticResource AccentBrush}" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Right"/>
+                                            <TextBlock Text="Görev çubuğu simgesine sağ tık" Foreground="{StaticResource AccentBrush}" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Right"/>
                                         </Grid>
                                     </StackPanel>
                                 </Border>
@@ -1325,9 +1350,8 @@
                                     <TextBlock Text="Viper V3 Pro" FontSize="13"/>
                                 </StackPanel>
                                 <StackPanel Orientation="Horizontal">
-                                    <Ellipse Width="7" Height="7" Fill="{StaticResource WarnBrush}" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                                    <Ellipse Width="7" Height="7" Fill="{StaticResource AccentBrush}" Margin="0,0,10,0" VerticalAlignment="Center"/>
                                     <TextBlock Text="DeathAdder V4 Pro" FontSize="13"/>
-                                    <TextBlock Text="  test edilmedi" Foreground="{StaticResource FaintBrush}" FontSize="12" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </StackPanel>
                         </ContentControl>

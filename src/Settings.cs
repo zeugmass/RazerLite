@@ -58,6 +58,9 @@ public sealed class Settings
 
     /// <summary>Gorev cubugu seridinde gosterilen alanlar (en az biri secili tutulur).</summary>
     public TaskbarFields TaskbarWidgetFields { get; set; } = TaskbarFields.All;
+
+    /// <summary>Profil 1..5 kisayollari. Bos veya eksikse Ctrl+Alt+1..5 kullanilir.</summary>
+    public List<HotkeyBinding> ProfileHotkeys { get; set; } = HotKeys.Defaults();
     public bool StartWithWindows { get; set; }
     public bool ShowDebugLog { get; set; } = true;
 
@@ -67,7 +70,7 @@ public sealed class Settings
     /// <summary>Dusuk pil esigi (varsayilan %20). 5–50 arasi tutulur.</summary>
     public int LowBatteryPercent { get; set; } = 20;
 
-    /// <summary>Acilista GitHub'da yeni RazerLite surumu var mi bak (gunde en fazla bir kez).</summary>
+    /// <summary>Her acilista GitHub'da yeni RazerLite surumu var mi bak; varsa sag altta bildirim.</summary>
     public bool AutoCheckUpdates { get; set; } = true;
 
     /// <summary>Son program guncellemesi denetimi (UTC); gunluk sinir icin.</summary>
@@ -162,6 +165,7 @@ public sealed class Settings
                         loaded.LowBatteryPercent = 20;
                     }
 
+                    loaded.ProfileHotkeys = NormalizeHotkeys(loaded.ProfileHotkeys);
                     return loaded;
                 }
             }
@@ -171,7 +175,62 @@ public sealed class Settings
             // Bozuk ayar dosyasi: varsayilanlarla devam et.
         }
 
-        return new Settings { ProfileSchema = 1 };
+        return new Settings { ProfileSchema = 1, ProfileHotkeys = HotKeys.Defaults() };
+    }
+
+    /// <summary>Eksik, bozuk veya birbirinin ayni kisayollari varsayilana ceker. Key 0 (yok) korunur.</summary>
+    public static List<HotkeyBinding> NormalizeHotkeys(List<HotkeyBinding>? loaded)
+    {
+        var defaults = HotKeys.Defaults();
+        if (loaded is null || loaded.Count == 0)
+        {
+            return defaults;
+        }
+
+        var result = new List<HotkeyBinding>(MaxProfiles);
+        for (int i = 0; i < MaxProfiles; i++)
+        {
+            var item = i < loaded.Count ? loaded[i] : null;
+            if (item is null)
+            {
+                result.Add(defaults[i].Clone());
+                continue;
+            }
+
+            // 0 = kullanici bilerek kaldirdi. Gecerli tus + en az bir degistirici olmali.
+            if (item.Key == 0)
+            {
+                result.Add(new HotkeyBinding());
+                continue;
+            }
+
+            bool modsOk = (item.Modifiers & (HotKeys.ModAlt | HotKeys.ModControl | HotKeys.ModShift | HotKeys.ModWin)) != 0
+                && (item.Modifiers & ~(HotKeys.ModAlt | HotKeys.ModControl | HotKeys.ModShift | HotKeys.ModWin)) == 0;
+            if (!modsOk || item.Key > 0xFE)
+            {
+                result.Add(defaults[i].Clone());
+                continue;
+            }
+
+            result.Add(item.Clone());
+        }
+
+        for (int i = 0; i < result.Count; i++)
+        {
+            for (int j = i + 1; j < result.Count; j++)
+            {
+                if (result[i].SameAs(result[j]))
+                {
+                    result[j] = defaults[j].Clone();
+                    if (result[i].SameAs(result[j]))
+                    {
+                        result[j] = new HotkeyBinding();
+                    }
+                }
+            }
+        }
+
+        return result;
     }
 
     public void Save()

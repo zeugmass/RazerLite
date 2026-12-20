@@ -23,7 +23,10 @@ public partial class MainWindow : Window
     private TrayIcon? _tray;
     private TaskbarWidget? _taskbarWidget;
     private HotKeys? _hotkeys;
+    private DpiButtonWatcher? _dpiButtons;
+    private int _dpiStepBusy;
     private readonly DispatcherTimer _batteryTimer;
+    private readonly DispatcherTimer _dpiTimer;
     private readonly DispatcherTimer _deviceChangeTimer;
     private HwndSource? _hwndSource;
     private bool _started;
@@ -38,6 +41,9 @@ public partial class MainWindow : Window
     private bool _linkReady;          // bu oturumda DPI ve Hz bir kez okundu
     private bool _connectWaitLogged;  // ilk acilista telsiz beklerken logu tekrarlama
     private bool _batteryBusyLogged;  // arka plan pil okumasinda BUSY spam'ini onle
+    private bool _dpiPollRunning;     // DPI tusu yoklamasi ust uste binmesin
+    private int _capturingHotkey;     // 1..5: bu yuva icin yeni kisayol bekleniyor; 0 = yok
+    private Button[] _hotkeyButtons = [];
     private bool _forceReconnect;     // uyku/uyanma sonrasi handle olmus olabilir; path ayni olsa bile yeniden ac
     private int _resumeRetries;       // uyanma sonrasi cihaz henuz yoksa kac kez daha denenecek
     private int _autoRestoreAttempts; // bu baglantida kayitli profil/ayar bir kez geri yazilir
@@ -65,6 +71,10 @@ public partial class MainWindow : Window
         _batteryTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(120) };
         _batteryTimer.Tick += BatteryTimer_Tick;
 
+        // Faredeki DPI tusu uygulamaya haber vermez; gosterge ve "Mevcut" satiri icin DPI'yi sik oku.
+        _dpiTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
+        _dpiTimer.Tick += DpiTimer_Tick;
+
         // USB tak/cikar olaylarini toplayip 1 sn sonra tek seferde degerlendir.
         _deviceChangeTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _deviceChangeTimer.Tick += DeviceChangeTimer_Tick;
@@ -80,6 +90,7 @@ public partial class MainWindow : Window
         Application.Current.SessionEnding += (_, _) => _exiting = true;
 
         InitTrayAndHotkeys();
+        BuildHotkeyRows();
         SyncSettingsUi();
         int activeSlot = _settings.ActiveProfile;
         int? active = activeSlot >= 1 && activeSlot <= _settings.Profiles.Count ? activeSlot - 1 : null;
@@ -309,6 +320,7 @@ public partial class MainWindow : Window
             Log($"DEVICE -> {_device.Info.Title} (VID=1532 PID={_device.Pid:X4})");
             Log($"HID CONNECTION -> READY");
             Log($"PATH -> {_device.Path}");
+            StartDpiButtons();
 
             // Salt-okuma tarama: transaction ID / arayuz dogru mu (bilinen cihazlarda tek okuma).
             _probe = await DeviceProbe.RunAsync(_device, Log);
@@ -323,6 +335,7 @@ public partial class MainWindow : Window
             await ReadDeviceAsync(quiet: true);
             _batteryTimer.Interval = _linkReady ? TimeSpan.FromSeconds(120) : TimeSpan.FromSeconds(3);
             _batteryTimer.Start();
+            SyncDpiTimer();
         }
         catch (Exception ex)
         {
@@ -346,6 +359,8 @@ public partial class MainWindow : Window
     private void EnterWaitingState()
     {
         _batteryTimer.Stop();
+        _dpiTimer.Stop();
+        StopDpiButtons();
         _probe = null;
         DeviceSubtitle.Text = "Cihaz bekleniyor…";
         SetLinkIcon(false);
@@ -414,6 +429,8 @@ public partial class MainWindow : Window
                 // Uykuya girerken handle'i hemen birak; uyaninca taze acilir.
                 Log("POWER -> uyku / bekletme");
                 _batteryTimer.Stop();
+                _dpiTimer.Stop();
+                StopDpiButtons();
                 // Islem suruyorsa tutamak altindan kapatilmaz; uyaninca zorla yeniden baglanilir.
                 if (_device is not null && !_busy)
                 {
@@ -537,6 +554,8 @@ public partial class MainWindow : Window
             }
 
             _batteryTimer.Stop();
+            _dpiTimer.Stop();
+            StopDpiButtons();
             _device.Dispose();
             _device = null;
         }
@@ -581,6 +600,7 @@ public partial class MainWindow : Window
 
         Log("GUI kapatiliyor...");
         _batteryTimer.Stop();
+        _dpiTimer.Stop();
         _deviceChangeTimer.Stop();
         _hwndSource?.RemoveHook(DeviceChangeHook);
         _hotkeys?.Dispose();
@@ -589,6 +609,19 @@ public partial class MainWindow : Window
         _tray = null;
         _taskbarWidget?.Dispose();
         _taskbarWidget = null;
+        StopDpiButtons();
+        if (_device is not null)
+        {
+            try
+            {
+                Protocol.LeaveDriverModeAsync(_device).GetAwaiter().GetResult();
+            }
+            catch (Exception ex)
+            {
+                Log("DEVICE MODE -> normal moda donulemedi: " + ex.Message);
+            }
+        }
+
         _device?.Dispose();
         _device = null;
         ToastWindow.CloseCurrent();
@@ -632,7 +665,7 @@ public partial class MainWindow : Window
 
         try
         {
-            _hotkeys = new HotKeys(this, slot => _ = ApplyProfileAsync(slot, HotKeys.Label(slot)));
+            _hotkeys = new HotKeys(this, slot => _ = ApplyProfileAsync(slot, HotkeyLabel(slot)));
         }
         catch (Exception ex)
         {
@@ -817,6 +850,7 @@ public partial class MainWindow : Window
             ApplyDebugLogVisibility(_settings.ShowDebugLog);
             _tray?.SetChecks(_settings.StartWithWindows, _settings.MinimizeToTray);
             _tray?.SetTaskbarWidget(_settings.ShowTaskbarWidget, _settings.TaskbarWidgetFields);
+            RefreshHotkeyUi();
         }
         finally
         {
@@ -1146,21 +1180,82 @@ public partial class MainWindow : Window
     private bool _updateBusy;
     private bool _installingUpdate;
 
-    /// <summary>Acilista: ayar aciksa ve son denetimden 20 saat gectiyse sessizce denetle.</summary>
-    private void MaybeAutoCheckForUpdate()
+    private bool _autoUpdateCheckRunning;
+    private string? _updateNotifiedTag;
+
+    /// <summary>
+    /// Her acilista (Windows ile baslarken dahil) ayar aciksa sessizce denetle. Oturum acilirken ag
+    /// henuz hazir olmayabilir; basarisiz denetim birkac kez tekrarlanir.
+    /// </summary>
+    private async void MaybeAutoCheckForUpdate()
     {
-        var last = _settings.LastUpdateCheckUtc;
-        if (_settings.AutoCheckUpdates && (last is null || DateTime.UtcNow - last.Value > TimeSpan.FromHours(20)))
+        if (!_settings.AutoCheckUpdates || _autoUpdateCheckRunning)
         {
-            _ = CheckForUpdateAsync(manual: false);
+            return;
+        }
+
+        _autoUpdateCheckRunning = true;
+        try
+        {
+            foreach (var delaySeconds in new[] { 0, 30, 120 })
+            {
+                if (delaySeconds > 0)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(delaySeconds));
+                }
+
+                if (_exiting || !_settings.AutoCheckUpdates || await CheckForUpdateAsync(manual: false))
+                {
+                    return;
+                }
+            }
+        }
+        finally
+        {
+            _autoUpdateCheckRunning = false;
         }
     }
 
-    private async Task CheckForUpdateAsync(bool manual)
+    /// <summary>Sag altta tiklanabilir bildirim; tam ekran oyun/sunum bitene kadar (en fazla 30 dk) bekler.</summary>
+    private async void NotifyUpdateAvailable(Updater.Release release)
+    {
+        if (_updateNotifiedTag == release.Tag)
+        {
+            return;
+        }
+
+        _updateNotifiedTag = release.Tag;
+        for (int i = 0; i < 60 && !ToastWindow.CanShowNow(); i++)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(30));
+        }
+
+        if (_exiting || _installingUpdate || !ToastWindow.CanShowNow())
+        {
+            return;
+        }
+
+        Log($"UPDATE -> bildirim gosterildi ({release.Tag})");
+        ToastWindow.Show(
+            $"{AppTitle} · Güncelleme mevcut",
+            $"Yeni sürüm {release.Tag} yayında (bu sürüm {AppInfo.VersionText}). Güncellemek için tıkla.",
+            seconds: 30,
+            accent: System.Windows.Media.Color.FromRgb(0x44, 0xD6, 0x2C),
+            onClick: OpenUpdatePage);
+    }
+
+    private void OpenUpdatePage()
+    {
+        ShowFromTray();
+        NavAbout.IsChecked = true;
+    }
+
+    /// <returns>Denetim tamamlandiysa (yeni surum olsun olmasin) true; ag hatasinda false.</returns>
+    private async Task<bool> CheckForUpdateAsync(bool manual)
     {
         if (_updateBusy || _installingUpdate)
         {
-            return;
+            return true;
         }
 
         _updateBusy = true;
@@ -1180,23 +1275,25 @@ public partial class MainWindow : Window
             {
                 Log("UPDATE -> yayinlanmis surum yok");
                 ShowUpdate(null, "Henüz yayınlanmış bir sürüm yok.");
-                return;
+                return true;
             }
 
             Log($"UPDATE -> son surum {release.Tag}, bu surum {AppInfo.VersionText}");
             if (!Updater.IsNewer(release.Version))
             {
                 ShowUpdate(null, $"Güncel: {AppInfo.VersionText} (son sürüm {release.Tag})");
-                return;
+                return true;
             }
 
             ShowUpdate(release, release.AssetUrl is null
                 ? $"Yeni sürüm {release.Tag} var, ama release'e exe eklenmemiş."
                 : $"Yeni sürüm mevcut: {release.Tag} (bu sürüm {AppInfo.VersionText})");
-            if (!manual)
+            if (!manual && release.AssetUrl is not null)
             {
-                _tray?.Balloon(AppTitle, $"Yeni sürüm {release.Tag} mevcut. Hakkında sayfasından güncelleyebilirsin.");
+                NotifyUpdateAvailable(release);
             }
+
+            return true;
         }
         catch (Exception ex)
         {
@@ -1205,6 +1302,8 @@ public partial class MainWindow : Window
             {
                 UpdateStatusText.Text = "Denetlenemedi: " + ex.Message;
             }
+
+            return false;
         }
         finally
         {
@@ -1358,7 +1457,7 @@ public partial class MainWindow : Window
                 {
                     Content = $"{i + 1}.  {p.Name}  —  {p.Dpi} DPI / {p.RatesText}",
                     Tag = i,
-                    ToolTip = HotKeys.Label(i + 1),
+                    ToolTip = HotkeyLabel(i + 1),
                 });
             }
 
@@ -1373,15 +1472,9 @@ public partial class MainWindow : Window
 
             DeleteProfileButton.IsEnabled = !_busy && ProfileBox.SelectedIndex >= 0;
 
-            _tray?.SetProfiles(_settings.Profiles);
-            if (_hotkeys is not null)
-            {
-                var failed = _hotkeys.RegisterAll(_settings.Profiles.Count);
-                if (failed.Count > 0)
-                {
-                    Log("HOTKEY -> kayit edilemedi: " + string.Join(", ", failed.Select(HotKeys.Label)));
-                }
-            }
+            _tray?.SetProfiles(_settings.Profiles, _settings.ProfileHotkeys);
+            RegisterProfileHotkeys();
+            RefreshHotkeyUi();
         }
         finally
         {
@@ -1403,7 +1496,7 @@ public partial class MainWindow : Window
             var p = _settings.Profiles[idx];
             DpiBox.Text = p.Dpi.ToString();
             SelectHz(p.RateFor(WiredLink));
-            Log($"PROFIL SECILDI -> {p.Name} ({p.Dpi} DPI / {p.RatesText}). Uygulamak icin UYGULA veya {HotKeys.Label(idx + 1)}.");
+            Log($"PROFIL SECILDI -> {p.Name} ({p.Dpi} DPI / {p.RatesText}). Uygulamak icin UYGULA veya {HotkeyLabel(idx + 1)}.");
         }
     }
 
@@ -1475,7 +1568,7 @@ public partial class MainWindow : Window
             };
             _settings.Profiles.Add(created);
             selected = _settings.Profiles.Count - 1;
-            Log($"PROFIL KAYDEDILDI -> {selected + 1}. {name}: {dpi} DPI / {created.RatesText} ({HotKeys.Label(selected + 1)})");
+            Log($"PROFIL KAYDEDILDI -> {selected + 1}. {name}: {dpi} DPI / {created.RatesText} ({HotkeyLabel(selected + 1)})");
         }
 
         _settings.Save();
@@ -3169,6 +3262,250 @@ public partial class MainWindow : Window
         }
     }
 
+    private void SyncDpiTimer()
+    {
+        if (_linkReady && _device is not null && !_exiting)
+        {
+            _dpiTimer.Start();
+        }
+        else
+        {
+            _dpiTimer.Stop();
+        }
+    }
+
+    /// <summary>
+    /// DPI tusu ayri dinlenir. Bu yoklama, kademe program disindan degisirse
+    /// gostergenin geride kalmamasi icindir. Fare hareket ediyorsa son deger kalir.
+    /// </summary>
+    private async void DpiTimer_Tick(object? sender, EventArgs e)
+    {
+        if (_dpiPollRunning || _busy || _dpiStepBusy != 0 || !_linkReady || _device is null || _exiting)
+        {
+            return;
+        }
+
+        _dpiPollRunning = true;
+        try
+        {
+            var dpi = await Protocol.GetDpiAsync(_device, 500);
+            if (!Protocol.IsSuccess(dpi.Status) || dpi.X is < 100 or > 45000 || dpi.X == _lastDpi)
+            {
+                return;
+            }
+
+            ApplyLiveDpi(dpi.X);
+            Log($"DPI -> {dpi.X} (fare)");
+
+            // Aktif kademe radyosu ve dongle LED'i de yeni DPI'ye uysun. Kullanici kademe
+            // kutusunu duzenliyorsa tabloyu ezme.
+            if (!StageBoxes.Any(b => b.IsKeyboardFocusWithin))
+            {
+                try
+                {
+                    var set = await Protocol.GetDpiStagesAsync(_device);
+                    FillStagesUi(set);
+                }
+                catch (Exception ex)
+                {
+                    Log("DPI STAGES -> " + ex.Message);
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // Fare mesgul veya uyuyor: sonraki turda yeniden dene.
+        }
+        finally
+        {
+            _dpiPollRunning = false;
+        }
+    }
+
+    /// <summary>Canli DPI degisti: gosterge, tepsi ve "Mevcut" satiri. Kullanicinin yazdigi DPI kutusuna dokunma.</summary>
+    private void ApplyLiveDpi(int dpi)
+    {
+        bool boxShowsLive = DpiBox.Text.Trim() == _lastDpi.ToString();
+        _lastDpi = dpi;
+        if (!DpiBox.IsKeyboardFocusWithin && boxShowsLive)
+        {
+            DpiBox.Text = dpi.ToString();
+        }
+
+        if (_lastHz > 0)
+        {
+            CurrentText.Text = $"Mevcut: {dpi} DPI · {_lastHz} Hz";
+        }
+
+        UpdateTrayToolTip();
+    }
+
+    // ------------------------------------------------------------------
+    // Profil kisayollari
+    // ------------------------------------------------------------------
+
+    private string HotkeyLabel(int slot) => HotKeys.Label(_settings.ProfileHotkeys, slot);
+
+    private void BuildHotkeyRows()
+    {
+        HotkeyRows.Children.Clear();
+        _hotkeyButtons = new Button[Settings.MaxProfiles];
+        for (int i = 0; i < Settings.MaxProfiles; i++)
+        {
+            int slot = i + 1;
+            var button = new Button
+            {
+                Style = (Style)FindResource("DeepButton"),
+                Height = 40,
+                Margin = new Thickness(i == 0 ? 0 : 6, 0, 0, 0),
+                Tag = slot,
+                ToolTip = $"Profil {slot} kısayolu. Tıkla, yeni tuşlara bas. Delete ile kaldır.",
+            };
+            button.Click += HotkeyButton_Click;
+            _hotkeyButtons[i] = button;
+
+            var cell = new StackPanel { Margin = new Thickness(0, 0, i == Settings.MaxProfiles - 1 ? 0 : 6, 0) };
+            cell.Children.Add(new TextBlock
+            {
+                Text = $"Profil {slot}",
+                Style = (Style)FindResource("DeepSub"),
+                Margin = new Thickness(0, 0, 0, 6),
+            });
+            cell.Children.Add(button);
+            HotkeyRows.Children.Add(cell);
+        }
+    }
+
+    private void RefreshHotkeyUi()
+    {
+        if (_hotkeyButtons.Length == 0)
+        {
+            return;
+        }
+
+        for (int i = 0; i < _hotkeyButtons.Length; i++)
+        {
+            int slot = i + 1;
+            _hotkeyButtons[i].Content = _capturingHotkey == slot ? "Tuşlara bas…" : HotkeyLabel(slot);
+        }
+
+        var labels = Enumerable.Range(1, Settings.MaxProfiles).Select(HotkeyLabel).ToArray();
+        bool defaults = labels.SequenceEqual(HotKeys.Defaults().Select(HotKeys.Label));
+        QuickSwitchText.Text = defaults ? "Hızlı geçiş: Ctrl+Alt+1…5" : "Hızlı geçiş: Ayarlar’daki kısayollar";
+        AboutHotkeyText.Text = defaults
+            ? "Ctrl + Alt + 1…5"
+            : string.Join("   ", labels.Select((label, i) => $"{i + 1}: {label}"));
+    }
+
+    private void RegisterProfileHotkeys()
+    {
+        if (_hotkeys is null || _capturingHotkey != 0)
+        {
+            return;
+        }
+
+        var failed = _hotkeys.RegisterAll(_settings.ProfileHotkeys, _settings.Profiles.Count);
+        if (failed.Count > 0)
+        {
+            var text = string.Join(", ", failed.Select(s => $"{s} ({HotkeyLabel(s)})"));
+            Log("HOTKEY -> kayit edilemedi: " + text);
+            HotkeyStatusText.Text = "Şu kısayollar başka bir programda kullanılıyor: " + text;
+        }
+        else if (_capturingHotkey == 0 && HotkeyStatusText.Text.StartsWith("Şu kısayollar", StringComparison.Ordinal))
+        {
+            HotkeyStatusText.Text = "";
+        }
+    }
+
+    private void HotkeyButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: int slot })
+        {
+            return;
+        }
+
+        _capturingHotkey = slot;
+        _hotkeys?.UnregisterAll();
+        HotkeyStatusText.Text = $"Profil {slot} için kısayola bas. Esc vazgeçer, Delete kaldırır.";
+        RefreshHotkeyUi();
+    }
+
+    private void HotkeyResetButton_Click(object sender, RoutedEventArgs e)
+    {
+        _capturingHotkey = 0;
+        _settings.ProfileHotkeys = HotKeys.Defaults();
+        _settings.Save();
+        HotkeyStatusText.Text = "Kısayollar Ctrl+Alt+1…5 oldu.";
+        Log("HOTKEY -> varsayilan");
+        RegisterProfileHotkeys();
+        RefreshProfileUi(ProfileBox.SelectedIndex >= 0 ? ProfileBox.SelectedIndex : null);
+    }
+
+    private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (_capturingHotkey == 0)
+        {
+            return;
+        }
+
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        e.Handled = true;
+
+        if (key == Key.Escape)
+        {
+            CancelHotkeyCapture();
+            return;
+        }
+
+        if (key is Key.Delete or Key.Back)
+        {
+            SaveHotkey(_capturingHotkey, new HotkeyBinding());
+            return;
+        }
+
+        if (!HotKeys.TryFromKey(e, out var binding, out var error))
+        {
+            if (error is not null)
+            {
+                HotkeyStatusText.Text = error;
+            }
+
+            return;
+        }
+
+        for (int i = 0; i < _settings.ProfileHotkeys.Count; i++)
+        {
+            if (i != _capturingHotkey - 1 && _settings.ProfileHotkeys[i].SameAs(binding))
+            {
+                HotkeyStatusText.Text = $"{HotKeys.Label(binding)} zaten profil {i + 1} için kullanılıyor.";
+                return;
+            }
+        }
+
+        SaveHotkey(_capturingHotkey, binding);
+    }
+
+    private void SaveHotkey(int slot, HotkeyBinding binding)
+    {
+        _settings.ProfileHotkeys[slot - 1] = binding;
+        _settings.Save();
+        _capturingHotkey = 0;
+        HotkeyStatusText.Text = binding.IsBound
+            ? $"Profil {slot}: {HotKeys.Label(binding)}"
+            : $"Profil {slot} kısayolu kaldırıldı.";
+        Log($"HOTKEY -> profil {slot}: {HotKeys.Label(binding)}");
+        RegisterProfileHotkeys();
+        RefreshProfileUi(ProfileBox.SelectedIndex >= 0 ? ProfileBox.SelectedIndex : null);
+    }
+
+    private void CancelHotkeyCapture()
+    {
+        _capturingHotkey = 0;
+        HotkeyStatusText.Text = "";
+        RegisterProfileHotkeys();
+        RefreshHotkeyUi();
+    }
+
     // ------------------------------------------------------------------
     // DPI kademeleri
     // ------------------------------------------------------------------
@@ -3176,6 +3513,83 @@ public partial class MainWindow : Window
     private TextBox[] StageBoxes => [Stage1Box, Stage2Box, Stage3Box, Stage4Box, Stage5Box];
 
     private RadioButton[] StageRadios => [Stage1Active, Stage2Active, Stage3Active, Stage4Active, Stage5Active];
+
+    private void StartDpiButtons()
+    {
+        if (_device is null)
+        {
+            return;
+        }
+
+        _dpiButtons ??= CreateDpiButtons();
+        _dpiButtons.Start(_device.Pid);
+        Log($"DPI TUSU -> {_dpiButtons.OpenedCount} giris koleksiyonu dinleniyor");
+    }
+
+    private DpiButtonWatcher CreateDpiButtons()
+    {
+        var watcher = new DpiButtonWatcher();
+        watcher.Stepped += step => Dispatcher.BeginInvoke(() => _ = CycleDpiStageAsync(step));
+        watcher.ReportSeen += hex => Dispatcher.BeginInvoke(() => Log("DPI TUSU RAPOR -> " + hex));
+        return watcher;
+    }
+
+    private void StopDpiButtons() => _dpiButtons?.Stop();
+
+    /// <summary>
+    /// DPI tusu surucu modunda kademeyi kendisi degistirmez. Cihazdaki tabloyu okuyup
+    /// bir sonraki (veya onceki) kademeyi aktif yazar. Ekranda kaydedilmemis kademe
+    /// duzenlemesi varsa ona dokunulmaz; yazilan degerler faredekilerdir.
+    /// </summary>
+    private async Task CycleDpiStageAsync(int step)
+    {
+        if (_device is null || _exiting)
+        {
+            return;
+        }
+
+        if (_busy || Interlocked.CompareExchange(ref _dpiStepBusy, 1, 0) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var set = await Protocol.GetDpiStagesAsync(_device);
+            if (set.Stages.Count == 0)
+            {
+                return;
+            }
+
+            int count = set.Stages.Count;
+            int next = set.Active + step;
+            if (next > count) next = 1;
+            if (next < 1) next = count;
+
+            var dpis = set.Stages.OrderBy(s => s.Index).Select(s => s.X).ToList();
+            Log($"DPI TUSU -> kademe {set.Active} => {next}");
+            var result = await Protocol.SetDpiStagesAsync(_device, next, dpis);
+            if (!StageBoxes.Any(b => b.IsKeyboardFocusWithin))
+            {
+                FillStagesUi(result);
+            }
+
+            var dpi = await Protocol.GetDpiAsync(_device);
+            if (Protocol.IsSuccess(dpi.Status) && dpi.X is >= 100 and <= 45000)
+            {
+                ApplyLiveDpi(dpi.X);
+                Log($"DPI -> {dpi.X} (fare tusu)");
+            }
+        }
+        catch (Exception ex)
+        {
+            Log("DPI TUSU -> " + ex.Message);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _dpiStepBusy, 0);
+        }
+    }
 
     private async Task ReadStagesAsync()
     {
@@ -3479,6 +3893,7 @@ public partial class MainWindow : Window
             _needsFullRead = false;
             _linkReady = true;
             _connectWaitLogged = false;
+            SyncDpiTimer();
 
             await ReadBatteryAsync();
             await ReadStagesAsync();
@@ -3597,6 +4012,8 @@ public partial class MainWindow : Window
                 UpdateLowPowerGate();
                 UpdateDongleArt();
             }
+
+            StartDpiButtons();
 
             if (dpiVerified && pollVerified)
             {

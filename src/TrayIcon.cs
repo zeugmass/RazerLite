@@ -135,7 +135,7 @@ internal sealed class TrayIcon : IDisposable
         _minimizeItem.Checked = minimizeToTray;
     }
 
-    public void SetProfiles(IReadOnlyList<Profile> profiles)
+    public void SetProfiles(IReadOnlyList<Profile> profiles, IReadOnlyList<HotkeyBinding>? hotkeys = null)
     {
         foreach (var item in _profileItems)
         {
@@ -158,9 +158,10 @@ internal sealed class TrayIcon : IDisposable
         {
             int slot = i + 1;
             var p = profiles[i];
+            var shortcut = hotkeys is null ? "" : HotKeys.Label(hotkeys, slot);
             var item = new WF.ToolStripMenuItem($"{p.Name}  ·  {p.Dpi} DPI / {p.RatesText}")
             {
-                ShortcutKeyDisplayString = HotKeys.Label(slot),
+                ShortcutKeyDisplayString = shortcut == "Yok" ? "" : shortcut,
             };
             item.Click += (_, _) => ProfileRequested?.Invoke(slot);
             _menu.Items.Insert(insertAt + i, item);

@@ -1,11 +1,8 @@
-# RazerLite 0.26
+# RazerLite 0.34
 
-Razer HyperPolling Wireless Dongle (`1532:00B3`) ve DeathAdder V3 Pro / Viper V3 Pro için
+Razer HyperPolling Wireless Dongle (`1532:00B3`), DeathAdder V3 Pro / V4 Pro ve Viper V3 Pro için
 Synapse'siz DPI / polling rate aracı. Tek dosya `RazerLite.exe`, Windows HID API (`HidD_SetFeature`) üzerinden konuşur;
-sürücü/servis kurmaz.
-
-DeathAdder V4 Pro (`00BE`/`00BF`) protokol olarak aynı komutları kullandığı için listede yer alır; gerçek cihazda
-henüz doğrulanmadı — çalışmama ihtimali var. Çalışmazsa aşağıdaki [Sorun giderme](#sorun-giderme) bölümüne bak.
+sürücü/servis kurmaz. DeathAdder V4 Pro (`00BE`/`00BF`) gerçek cihazda doğrulandı.
 
 **Kablolu / kablosuz:** Program USB tak-çıkar olaylarını izler. Kabloyu takınca kablolu fareye (örn. `00B6`),
 çıkarınca dongle'a otomatik geçer; yeniden başlatmak gerekmez. Kablolu modda pil "Şarj oluyor" gösterir ve
@@ -54,7 +51,7 @@ da yetmezse sayfa ince bir kaydırma çubuğuyla kaydırılır, hiçbir yazı ke
   kartlar (Boşta Uyku, Düşük Güç, Yüzey Kalibrasyonu, Dongle LED). Cihaz bir özelliği desteklemiyorsa o kart
   gizlenir; kalan kartlar sütunu doldurur.
 - **Ayarlar:** Windows ile başlat, kapatınca tepsiye küçült, düşük pil uyarısı, güncellemeleri otomatik denetle,
-  Debug / Device Log anahtarı ve cihaz günlüğü.
+  görev çubuğu göstergesi, profil kısayolları, Debug / Device Log anahtarı ve cihaz günlüğü.
 - **Hakkında:** sürüm ve program güncellemesi, bağlı cihaz bilgisi (fare / dongle yazılım sürümü, firmware
   denetimi, tanılama raporu), desteklenen cihazlar, kısayollar ve proje sayfası bağlantısı.
 
@@ -69,10 +66,11 @@ cihaz durumu kartı (bağlantı türüne göre kablosuz / kablolu ikonu, durum v
 - Düşük güç: kablosuzdayken pilin bu yüzdenin (%5–%100, adım 5) altına düşünce fare düşük güce geçer. Yoklama 1000 Hz üzerindeyken kaydırıcı kapalıdır; kablodayken de görünür
 - Yüzey kalibrasyonu: akıllı izleme 1 / 2 / 3 mm. Asimetrik kesim açılınca kaldırma ve iniş ayrı kaydırıcı olur (1–26). Seçim anında uygulanır. Elle yüzey tarama sihirbazı yoktur
 - Yazılım sürümü: fare `0x00/0x87`, dongle `0x00/0x93`. Hakkında’daki Bağlı cihaz kartında görünür. "Firmware güncellemesini kontrol et" Razer’ın o fare için yayınladığı kurulum sürümünü okur. Daha yeniyse kayıt yeri sorulur ve kurulum dosyası indirilir. Aynı veya daha eskiyse güncel der. Dosya çalıştırılmaz, cihaza yazılmaz. Dongle’ın çip arşivi (hex zip) güncelleme olarak sunulmaz
-- Program güncellemesi: Hakkında → "Güncellemeleri denetle" GitHub'daki son release'e bakar. Yeni sürüm varsa sürüm notlarını gösterir; "İndir ve yeniden başlat" yeni `RazerLite.exe`'yi yalnızca bu reponun release'inden indirir, boyut / exe başlığı / (GitHub veriyorsa) SHA-256 ile doğrular, eskisinin yerine koyar ve programı yeniden açar (bir adım başarısız olursa eski exe geri konur). Ayarlar'daki anahtar açıkken açılışta günde en fazla bir kez kendiliğinden denetler; yeni sürüm varsa menüde Hakkında'nın yanında yeşil nokta ve tepsi bildirimi çıkar
+- Program güncellemesi: Hakkında → "Güncellemeleri denetle" GitHub'daki son release'e bakar. Yeni sürüm varsa sürüm notlarını gösterir; "İndir ve yeniden başlat" yeni `RazerLite.exe`'yi yalnızca bu reponun release'inden indirir, boyut / exe başlığı / (GitHub veriyorsa) SHA-256 ile doğrular, eskisinin yerine koyar ve programı yeniden açar (bir adım başarısız olursa eski exe geri konur). Ayarlar'daki anahtar açıkken her açılışta (Windows ile başlarken dahil) kendiliğinden denetler; yeni sürüm varsa menüde Hakkında'nın yanında yeşil nokta ve sağ altta bildirim çıkar, bildirime tıklayınca Hakkında sayfası açılır
 - Dongle LED. Çubuk dongle (`00B3`): Bağlantı, Pil durumu, Yalnızca düşük pil. Üç LED'li yarım küre dongle Windows'ta ayrı cihaz açmaz; DeathAdder V4 Pro kablosuz (`00BF`) üzerinden okunur. Cevap gelirse soldan sağa LED 1, LED 2 ve LED 3 ayrı seçilir. Pil ışığı yüzdeye göre kırmızıdan yeşile kayar (%50 sarı, %100 yeşil). Bağlantı kalitesi cihazdan okunur: zayıf kırmızı, fena değil turuncu, iyi sarı, mükemmel yeşil. Polling Rate: 125 mor, 500 mavi, 1000 yeşil, 2000 sarı, 4000 turuncu, 8000 kırmızı. DPI kademesi: 1 kırmızı, 2 yeşil, 3 mavi, 4 camgöbeği, 5 sarı. Seçilenin anlamı kutunun altında yazar. Cevap yoksa kart gizlenir
-- DPI kademeleri: farenin altındaki DPI tuşunun döndüğü 1–5 kademelik tablo okunur ve tablonun tamamı fareye yazılır. Bu tablo profilde saklanmaz
-- Profiller (en fazla 5): her biri bir DPI, bir kablolu Hz ve bir kablosuz Hz tutar. Aktif bağlantının hızı uygulanır, diğeri durur. Kaydet / güncelle / sil; `Ctrl+Alt+1…5` global kısayol veya tepsi menüsünden tek tıkla uygula
+- DPI kademeleri: farenin altındaki DPI tuşunun döndüğü 1–5 kademelik tablo okunur ve tablonun tamamı fareye yazılır. Bu tablo profilde saklanmaz. Program açıkken fare sürücü modundadır; bu modda tuş kademeyi kendisi değiştirmez, RazerLite tuşa basılınca sıradaki kademeyi uygular. Program kapanınca fare normal moda döner
+- Profiller (en fazla 5): her biri bir DPI, bir kablolu Hz ve bir kablosuz Hz tutar. Aktif bağlantının hızı uygulanır, diğeri durur. Kaydet / güncelle / sil; varsayılan `Ctrl+Alt+1…5` global kısayol (Ayarlar’dan değiştirilir) veya tepsi menüsünden tek tıkla uygula
+- Görev çubuğu göstergesi DPI’yi izler; DPI tuşuyla kademe değişince gösterge, kademe seçimi ve “Mevcut” satırı güncellenir
 - Sistem tepsisi: X'e basınca tepsiye küçülür (kapatılabilir), çift tık geri getirir, sağ tık menüsünde profiller ve çıkış
 - Windows ile başlat (`--minimized` ile tepside açılır)
 - Debug / Device Log anahtarı (Ayarlar sayfası)

@@ -46,6 +46,11 @@ internal static class HidWin
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern SafeFileHandle CreateFile(string lpFileName, uint dwDesiredAccess, uint dwShareMode, IntPtr lpSecurityAttributes, uint dwCreationDisposition, uint dwFlagsAndAttributes, IntPtr hTemplateFile);
 
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool ReadFile(SafeFileHandle hFile, byte[] buffer, int length, out int read, IntPtr overlapped);
+
+    private const uint GenericRead = 0x80000000;
+
     public enum LinkMode
     {
         Dongle,
@@ -200,6 +205,33 @@ internal static class HidWin
     /// <summary>Tum Razer (VID 1532) HID yollari; tanilama raporu ve arayuz taramasi icin.</summary>
     public static List<string> ListRazerPaths() =>
         ListPaths(p => p.ToLowerInvariant().Contains("vid_1532"));
+
+    /// <summary>
+    /// DPI tusu olaylarinin geldigi giris koleksiyonlari. Kontrol arayuzu (mi_00) haric.
+    /// Klavye koleksiyonunun bir kismi Windows tarafindan kilitli olabilir; onlar atlanir.
+    /// </summary>
+    public static List<string> ListInputPaths(int pid) =>
+        ListRazerPaths()
+            .Where(p => PidFromPath(p) == pid && !IsControlPath(p))
+            .ToList();
+
+    /// <summary>Giris raporu okumak icin acar. Acilamazsa null.</summary>
+    public static SafeFileHandle? OpenInput(string path)
+    {
+        var handle = CreateFile(path, GenericRead, FileShareRead | FileShareWrite, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
+        return handle is { IsInvalid: false } ? handle : null;
+    }
+
+    /// <summary>Bir giris raporu okur. Tutamak kapaninca -1 doner.</summary>
+    public static int ReadInputReport(SafeFileHandle handle, byte[] buffer)
+    {
+        if (!ReadFile(handle, buffer, buffer.Length, out int read, IntPtr.Zero))
+        {
+            return -1;
+        }
+
+        return read;
+    }
 
     /// <summary>Paylasimli acar; acilamazsa null (arayuz taramasinda kullanilir).</summary>
     public static Device? TryOpenPath(string path)

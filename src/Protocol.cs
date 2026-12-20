@@ -209,6 +209,24 @@ internal static class Protocol
         }
     }
 
+    /// <summary>
+    /// Normal moda (0) don. Surucu modunda fare DPI tusunu kendisi uygulamaz; program
+    /// kapaninca tus yine cihazda calissin diye birakilir. Basarisiz olursa sessiz gecilir.
+    /// </summary>
+    public static async Task LeaveDriverModeAsync(HidWin.Device device)
+    {
+        try
+        {
+            await RequestAsync(device, MakeReport(0x02, 0x00, 0x04, [0x00, 0x00]), budgetMs: 800);
+        }
+        catch
+        {
+            // Cihaz ayrilmis veya mesgul: kapanisi bekletme.
+        }
+
+        device.DriverModeApplied = false;
+    }
+
     public static async Task<(int? Hz, byte Raw, byte Status)> GetPollingAsync(HidWin.Device device)
     {
         if (UsesClassicPolling(device))
@@ -380,11 +398,12 @@ internal static class Protocol
         }
     }
 
-    public static async Task<(int X, int Y, byte Status)> GetDpiAsync(HidWin.Device device)
+    public static async Task<(int X, int Y, byte Status)> GetDpiAsync(HidWin.Device device, int budgetMs = DefaultBudgetMs)
     {
         var reply = await RequestAsync(
             device,
-            MakeReport(0x07, 0x04, 0x85, [0x00]));
+            MakeReport(0x07, 0x04, 0x85, [0x00]),
+            budgetMs);
 
         int x = (reply[9] << 8) | reply[10];
         int y = (reply[11] << 8) | reply[12];
@@ -549,13 +568,53 @@ internal static class Protocol
         }
 
         var reply = await RequestVerifiedAsync(device, MakeReport((byte)args.Length, 0x04, 0x06, args));
+        await Task.Delay(150);
+
+        // HyperPolling uzerinde yazma bazen BUSY doner, fare ise kademeyi yine de uygular.
+        // Son soz okunan tablonundur: istenen aktif kademe ve degerler yerindeyse yazma basarilidir.
+        DpiStageSet? readback = null;
+        try
+        {
+            readback = await GetDpiStagesAsync(device);
+        }
+        catch (Exception) when (reply[0] == 0x02)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            readback = null;
+        }
+
+        if (readback is not null && StagesMatch(readback, active, dpis))
+        {
+            return readback;
+        }
+
         if (reply[0] != 0x02)
         {
             throw new InvalidOperationException("DPI kademeleri yazilamadi: " + StatusText(reply[0]));
         }
 
-        await Task.Delay(150);
-        return await GetDpiStagesAsync(device);
+        return readback ?? await GetDpiStagesAsync(device);
+    }
+
+    private static bool StagesMatch(DpiStageSet set, int active, IReadOnlyList<int> dpis)
+    {
+        if (set.Active != active || set.Stages.Count != dpis.Count)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < dpis.Count; i++)
+        {
+            if (set.Stages[i].X != dpis[i])
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     // Dongle LED. Synapse setIndicatorLedConfiguration: [boyut 1, sinif 0x07, komut 0x10].

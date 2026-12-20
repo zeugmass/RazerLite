@@ -15,7 +15,7 @@ internal sealed class ToastWindow : Window
     private static ToastWindow? _current;
     private readonly DispatcherTimer _closeTimer;
 
-    private ToastWindow(string title, string message, int seconds)
+    private ToastWindow(string title, string message, int seconds, Color? accentColor, Action? onClick)
     {
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
@@ -28,7 +28,7 @@ internal sealed class ToastWindow : Window
         Width = 340;
         SizeToContent = SizeToContent.Height;
 
-        var accent = new SolidColorBrush(Color.FromRgb(0xE0, 0x50, 0x50));
+        var accent = new SolidColorBrush(accentColor ?? Color.FromRgb(0xE0, 0x50, 0x50));
         var close = new TextBlock
         {
             Text = "✕",
@@ -70,7 +70,21 @@ internal sealed class ToastWindow : Window
             Child = body,
         };
 
-        MouseLeftButtonUp += (_, _) => Close();
+        close.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            Close();
+        };
+        if (onClick is not null)
+        {
+            Cursor = Cursors.Hand;
+        }
+
+        MouseLeftButtonUp += (_, _) =>
+        {
+            Close();
+            onClick?.Invoke();
+        };
 
         _closeTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(seconds) };
         _closeTimer.Tick += (_, _) => Close();
@@ -95,10 +109,11 @@ internal sealed class ToastWindow : Window
         };
     }
 
-    public static void Show(string title, string message, int seconds = 15)
+    /// <param name="onClick">Bildirime (kapat dugmesi disinda) tiklaninca calisir.</param>
+    public static void Show(string title, string message, int seconds = 15, Color? accent = null, Action? onClick = null)
     {
         _current?.Close();
-        _current = new ToastWindow(title, message, seconds);
+        _current = new ToastWindow(title, message, seconds, accent, onClick);
         _current.Show();
     }
 
