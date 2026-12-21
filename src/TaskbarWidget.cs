@@ -400,7 +400,7 @@ internal sealed class TaskbarWidget : IDisposable
         int barHeight = client.Bottom - client.Top;
         int h = Math.Max(1, Math.Min(barHeight, (int)Math.Round(48 * s)));
 
-        using var font = new Font("Segoe UI", 11f * s, FontStyle.Regular, GraphicsUnit.Pixel);
+        using var font = new Font("Segoe UI Semibold", 11f * s, FontStyle.Regular, GraphicsUnit.Pixel);
         using var format = (StringFormat)StringFormat.GenericTypographic.Clone();
         format.FormatFlags |= StringFormatFlags.MeasureTrailingSpaces;
         int iconPx = (int)Math.Round(16 * s);
@@ -499,8 +499,8 @@ internal sealed class TaskbarWidget : IDisposable
         var hz = new List<Seg> { new(v.Hz?.ToString() ?? "—") };
         if (!compact)
         {
-            dpi.Add(new(" DPI", Muted: true));
-            hz.Add(new(" Hz", Muted: true));
+            dpi.Add(new(" DPI"));
+            hz.Add(new(" Hz"));
         }
         var battery = new List<Seg>
         {

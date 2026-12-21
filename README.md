@@ -1,4 +1,4 @@
-# RazerLite 0.34
+# RazerLite 0.35
 
 Razer HyperPolling Wireless Dongle (`1532:00B3`), DeathAdder V3 Pro / V4 Pro ve Viper V3 Pro için
 Synapse'siz DPI / polling rate aracı. Tek dosya `RazerLite.exe`, Windows HID API (`HidD_SetFeature`) üzerinden konuşur;
