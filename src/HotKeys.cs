@@ -1,7 +1,4 @@
 using System.Runtime.InteropServices;
-using System.Windows;
-using System.Windows.Input;
-using System.Windows.Interop;
 
 namespace RazerLite;
 
@@ -40,18 +37,15 @@ internal sealed class HotKeys : IDisposable
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
-    private readonly HwndSource _source;
+    private readonly IntPtr _hwnd;
     private readonly Action<int> _onProfile;
     private readonly List<int> _registered = new();
 
-    public HotKeys(Window window, Action<int> onProfile)
+    /// <param name="hwnd">WM_HOTKEY'i alan pencere; iletileri HandleMessage'a vermelidir.</param>
+    public HotKeys(IntPtr hwnd, Action<int> onProfile)
     {
+        _hwnd = hwnd;
         _onProfile = onProfile;
-        // Pencere henuz gosterilmemis olsa bile (tepside baslatma) HWND olustur.
-        var hwnd = new WindowInteropHelper(window).EnsureHandle();
-        _source = HwndSource.FromHwnd(hwnd)
-            ?? throw new InvalidOperationException("Pencere HWND kaynagi alinamadi.");
-        _source.AddHook(Hook);
     }
 
     public static List<HotkeyBinding> Defaults()
@@ -87,46 +81,6 @@ internal sealed class HotKeys : IDisposable
         return i >= 0 && i < bindings.Count ? Label(bindings[i]) : "Yok";
     }
 
-    /// <summary>
-    /// Tus olayindan kisayol uretir. Yalniz degistirici, Esc ve Delete burada ayiklanir.
-    /// En az bir degistirici (Ctrl/Alt/Shift/Win) gerekir; tek basina harf global kisayol olamaz.
-    /// </summary>
-    public static bool TryFromKey(KeyEventArgs e, out HotkeyBinding binding, out string? error)
-    {
-        binding = new HotkeyBinding();
-        error = null;
-
-        var key = e.Key == Key.System ? e.SystemKey : e.Key;
-        if (key is Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt
-            or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin
-            or Key.System or Key.None)
-        {
-            return false;
-        }
-
-        uint mods = 0;
-        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) mods |= ModControl;
-        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Alt)) mods |= ModAlt;
-        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)) mods |= ModShift;
-        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Windows)) mods |= ModWin;
-
-        if (mods == 0)
-        {
-            error = "Kısayolda Ctrl, Alt, Shift veya Win olmalı.";
-            return false;
-        }
-
-        int vk = KeyInterop.VirtualKeyFromKey(key);
-        if (vk <= 0)
-        {
-            error = "Bu tuş kısayol olarak kullanılamaz.";
-            return false;
-        }
-
-        binding = new HotkeyBinding { Modifiers = mods, Key = (uint)vk };
-        return true;
-    }
-
     /// <summary>Kayitli profil sayisi kadar kisayolu kaydeder; basarisiz yuvalari dondurur.</summary>
     public List<int> RegisterAll(IReadOnlyList<HotkeyBinding> bindings, int profileCount)
     {
@@ -141,7 +95,7 @@ internal sealed class HotKeys : IDisposable
                 continue;
             }
 
-            if (RegisterHotKey(_source.Handle, BaseId + slot, binding.Modifiers | ModNoRepeat, binding.Key))
+            if (RegisterHotKey(_hwnd, BaseId + slot, binding.Modifiers | ModNoRepeat, binding.Key))
             {
                 _registered.Add(slot);
             }
@@ -158,32 +112,31 @@ internal sealed class HotKeys : IDisposable
     {
         foreach (var slot in _registered)
         {
-            UnregisterHotKey(_source.Handle, BaseId + slot);
+            UnregisterHotKey(_hwnd, BaseId + slot);
         }
 
         _registered.Clear();
     }
 
-    private IntPtr Hook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    /// <returns>Ileti bu sinifa aitse true.</returns>
+    public bool HandleMessage(int msg, IntPtr wParam)
     {
-        if (msg == WmHotkey)
+        if (msg != WmHotkey)
         {
-            int slot = wParam.ToInt32() - BaseId;
-            if (slot >= 1 && slot <= Settings.MaxProfiles)
-            {
-                _onProfile(slot);
-                handled = true;
-            }
+            return false;
         }
 
-        return IntPtr.Zero;
+        int slot = wParam.ToInt32() - BaseId;
+        if (slot < 1 || slot > Settings.MaxProfiles)
+        {
+            return false;
+        }
+
+        _onProfile(slot);
+        return true;
     }
 
-    public void Dispose()
-    {
-        UnregisterAll();
-        _source.RemoveHook(Hook);
-    }
+    public void Dispose() => UnregisterAll();
 
     private static string KeyName(uint vk) => vk switch
     {

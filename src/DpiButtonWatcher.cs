@@ -75,6 +75,8 @@ internal sealed class DpiButtonWatcher : IDisposable
 
         foreach (var handle in handles)
         {
+            // Bekleyen okuma iptal edilmezse is parcacigi bir sonraki tusa kadar acik kalir.
+            HidWin.CancelRead(handle);
             handle.Dispose();
         }
     }

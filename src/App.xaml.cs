@@ -1,212 +1,67 @@
-using System.Threading;
 using System.Windows;
 
 namespace RazerLite;
 
+/// <summary>WPF islemi: pencere (--ui) veya tek bir bildirim. Arka planda hic yuklenmez (bkz. Program).</summary>
 public partial class App : Application
 {
-    private const string MutexName = @"Local\RazerLite-SingleInstance";
-    private const string ShowEventName = @"Local\RazerLite-ShowWindow";
+    private Action? _onStartup;
 
-    private Mutex? _singleInstance;
-    private EventWaitHandle? _showEvent;
-    private Thread? _showListener;
-
-    private void App_Startup(object sender, StartupEventArgs e)
+    private App()
     {
+        // Ekran karti surucusu ve Direct3D bellege yuklenmesin.
+        System.Windows.Media.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
+
         // Beklenmeyen hatalar sessizce kaybolmasin: dosyaya yaz ve goster.
         DispatcherUnhandledException += (_, args) =>
         {
-            try
-            {
-                System.IO.Directory.CreateDirectory(Settings.Directory);
-                System.IO.File.AppendAllText(
-                    System.IO.Path.Combine(Settings.Directory, "crash.log"),
-                    $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {args.Exception}{Environment.NewLine}{Environment.NewLine}");
-            }
-            catch
-            {
-                // gunluk yazilamazsa yine de kullaniciya goster
-            }
-
-            MessageBox.Show(args.Exception.Message, RazerLite.MainWindow.AppTitle, MessageBoxButton.OK, MessageBoxImage.Error);
+            Program.WriteCrashLog(args.Exception);
+            MessageBox.Show(args.Exception.Message, AppInfo.Title, MessageBoxButton.OK, MessageBoxImage.Error);
             args.Handled = true;
         };
+    }
 
-        if (HandleHelperArgs(e.Args))
-        {
-            return;
-        }
+    private void App_Startup(object sender, StartupEventArgs e) => _onStartup?.Invoke();
 
-        // Tek ornek: ikinci kopya acilirsa ilk kopyanin penceresini one getir ve cik.
-        // Guncelleme (--updated) eski surec kilidi birakana kadar bekler. Kilit
-        // createdNew ile degil WaitOne ile alinir; birakilan kilit hemen devralinir.
-        bool afterUpdate = e.Args.Any(a => string.Equals(a, Updater.UpdatedArg, StringComparison.OrdinalIgnoreCase));
-        _singleInstance = new Mutex(initiallyOwned: false, MutexName);
-        bool owned;
+    /// <summary>Arka planin actigi kanala baglanir ve pencereyi gosterir.</summary>
+    internal static int RunWindow(string channelName)
+    {
+        UiChannel channel;
+        ChannelMessage? init;
         try
         {
-            owned = _singleInstance.WaitOne(afterUpdate ? TimeSpan.FromSeconds(20) : TimeSpan.Zero);
+            channel = UiChannel.Connect(channelName);
+            init = Task.Run(channel.ReadAsync).GetAwaiter().GetResult();
         }
-        catch (AbandonedMutexException)
+        catch (Exception ex) when (ex is System.IO.IOException or TimeoutException or UnauthorizedAccessException)
         {
-            owned = true;
-        }
-
-        _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
-        if (!owned)
-        {
-            _showEvent.Set();
-            Shutdown();
-            return;
+            return 1;
         }
 
-        Updater.CleanupOldExe();
-
-        if (Autostart.RelocateAndExitCurrent(e.Args))
+        if (init is not { Type: Msg.Init, Settings: { } settings })
         {
-            Shutdown();
-            return;
+            return 1;
         }
 
-        bool startHidden = e.Args.Any(a => string.Equals(a, Autostart.MinimizedArg, StringComparison.OrdinalIgnoreCase));
-
-        var window = new MainWindow();
-        if (startHidden)
+        var app = new App { ShutdownMode = ShutdownMode.OnMainWindowClose };
+        app._onStartup = () =>
         {
-            window.StartHidden();
-        }
-        else
-        {
+            var window = new MainWindow(channel, settings, init);
+            app.MainWindow = window;
             window.Show();
-        }
-
-        _showListener = new Thread(() =>
-        {
-            while (true)
-            {
-                try
-                {
-                    _showEvent.WaitOne();
-                }
-                catch (ObjectDisposedException)
-                {
-                    return;
-                }
-
-                Dispatcher.BeginInvoke(window.ShowFromTray);
-            }
-        })
-        {
-            IsBackground = true,
-            Name = "RazerLite.ShowListener",
+            window.Activate();
         };
-        _showListener.Start();
+        app.InitializeComponent();
+        return app.Run();
     }
 
-    /// <summary>Kurulum ve yonetici guncellemesi tek-ornek kilidinden once biter; yoksa kopyalama ikinci kopya sanilip atlanir.</summary>
-    private static bool HandleHelperArgs(string[] args)
+    internal static int RunToast(string title, string message, bool update)
     {
-        var installAt = Array.FindIndex(args, a => string.Equals(a, Autostart.InstallArg, StringComparison.OrdinalIgnoreCase));
-        if (installAt >= 0)
-        {
-            var source = installAt + 1 < args.Length ? args[installAt + 1] : Environment.ProcessPath;
-            try
-            {
-                if (string.IsNullOrWhiteSpace(source))
-                {
-                    throw new InvalidOperationException("Kopyalanacak program bulunamadı.");
-                }
-
-                Autostart.CopyToInstallFolder(source);
-                Environment.Exit(0);
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show(ex.Message, RazerLite.MainWindow.AppTitle, MessageBoxButton.OK, MessageBoxImage.Error);
-                Environment.Exit(1);
-            }
-
-            return true;
-        }
-
-        var updateAt = Array.FindIndex(args, a => string.Equals(a, Updater.ApplyUpdateArg, StringComparison.OrdinalIgnoreCase));
-        if (updateAt >= 0 && updateAt + 1 < args.Length)
-        {
-            try
-            {
-                Updater.ReplaceAndRestart(args[updateAt + 1], allowElevate: false);
-                Environment.Exit(0);
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show(ex.Message, RazerLite.MainWindow.AppTitle, MessageBoxButton.OK, MessageBoxImage.Error);
-                Environment.Exit(1);
-            }
-
-            return true;
-        }
-
-        return false;
-    }
-
-    /// <summary>Yeni surum sureci acilmadan hemen once cagrilir. Kilit bizde kalirsa yeni kopya acilamaz.</summary>
-    public static void ReleaseSingleInstance()
-    {
-        if (Current is not App app)
-        {
-            return;
-        }
-
-        var mutex = app._singleInstance;
-        app._singleInstance = null;
-        if (mutex is null)
-        {
-            return;
-        }
-
-        try
-        {
-            mutex.ReleaseMutex();
-        }
-        catch (ApplicationException)
-        {
-            // Bu is parcacigi sahibi degil; kapatmak yine de tutamagi birakir.
-        }
-
-        mutex.Dispose();
-    }
-
-    /// <summary>Yeni surec acilamazsa kilidi geri al; pencere acik kalsin.</summary>
-    public static void ReacquireSingleInstance()
-    {
-        if (Current is not App app || app._singleInstance is not null)
-        {
-            return;
-        }
-
-        Mutex? mutex = null;
-        try
-        {
-            mutex = new Mutex(initiallyOwned: false, MutexName);
-            if (!mutex.WaitOne(TimeSpan.Zero))
-            {
-                mutex.Dispose();
-                return;
-            }
-
-            app._singleInstance = mutex;
-        }
-        catch (AbandonedMutexException)
-        {
-            app._singleInstance = mutex;
-        }
-    }
-
-    private void App_Exit(object sender, ExitEventArgs e)
-    {
-        _showEvent?.Dispose();
-        _singleInstance?.Dispose();
-        _singleInstance = null;
+        var app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        System.Windows.Media.Color? accent = update ? System.Windows.Media.Color.FromRgb(0x44, 0xD6, 0x2C) : null;
+        app._onStartup = () => ToastWindow.Run(title, message, update ? 30 : 15, accent, clickable: update,
+            clicked => app.Shutdown(clicked ? Notify.ExitClicked : Notify.ExitDone));
+        app.InitializeComponent();
+        return app.Run();
     }
 }

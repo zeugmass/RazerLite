@@ -8,14 +8,17 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>RazerLite</AssemblyName>
     <RootNamespace>RazerLite</RootNamespace>
-    <Version>0.35.0</Version>
+    <Version>0.36.0</Version>
+    <!-- WPF'siz giris: arka plan App.xaml'i hic yuklemez (bkz. Program.cs). -->
+    <StartupObject>RazerLite.Program</StartupObject>
     <ApplicationIcon>razerlite.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <PublishSingleFile>true</PublishSingleFile>
     <SelfContained>true</SelfContained>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
-    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <!-- Sikistirilmis exe acilinca kutuphaneler RAM'e acilir; kapali olunca yaklasik 85 MB daha az bellek kullanir. -->
+    <EnableCompressionInSingleFile>false</EnableCompressionInSingleFile>
   </PropertyGroup>
   <ItemGroup>
     <!-- WinForms sadece tepsi ikonu icin kullanilir; WPF ile isim cakismasini onlemek icin ortuk using'leri kaldir. -->
@@ -29,6 +32,8 @@
     <Resource Include="Assets\razer_mouse_same_bg_plugged.png" />
   </ItemGroup>
   <ItemGroup>
+    <!-- Tepsi ve serit simgesi; WPF Resource'u okumak WPF yukler. -->
+    <EmbeddedResource Include="razerlite.ico" LogicalName="tray.ico" />
     <!-- Hz Testi araci exe'nin icine gomulur; tiklaninca %TEMP%\RazerLite'a cikarilip acilir (tek dosya dagitim). -->
     <EmbeddedResource Include="..\PollingRateTesterApp_v1.00.01.exe" Condition="Exists('..\PollingRateTesterApp_v1.00.01.exe')">
       <LogicalName>PollingRateTesterApp_v1.00.01.exe</LogicalName>

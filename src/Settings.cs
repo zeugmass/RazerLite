@@ -3,7 +3,6 @@ using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Windows;
 using Microsoft.Win32;
 
 namespace RazerLite;
@@ -92,18 +91,13 @@ public sealed class Settings
     [JsonIgnore]
     public static string FilePath => Path.Combine(Directory, "settings.json");
 
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        WriteIndented = true,
-    };
-
     public static Settings Load()
     {
         try
         {
             if (File.Exists(FilePath))
             {
-                var loaded = JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath), JsonOptions);
+                var loaded = JsonSerializer.Deserialize(File.ReadAllText(FilePath), SettingsJson.Default.Settings);
                 if (loaded is not null)
                 {
                     loaded.Profiles ??= new List<Profile>();
@@ -236,9 +230,14 @@ public sealed class Settings
     public void Save()
     {
         System.IO.Directory.CreateDirectory(Directory);
-        File.WriteAllText(FilePath, JsonSerializer.Serialize(this, JsonOptions));
+        File.WriteAllText(FilePath, JsonSerializer.Serialize(this, SettingsJson.Default.Settings));
     }
 }
+
+/// <summary>Derleme zamaninda uretilen okuyucu/yazici; arka planda yansima ile JSON kodu uretilmez.</summary>
+[JsonSourceGenerationOptions(WriteIndented = true)]
+[JsonSerializable(typeof(Settings))]
+internal sealed partial class SettingsJson : JsonSerializerContext;
 
 internal static class Autostart
 {
@@ -363,11 +362,11 @@ internal static class Autostart
 
         if (ShouldReplaceInstall(current) && !TryCopy(current) && !RequestElevatedCopy(current))
         {
-            MessageBox.Show(
+            System.Windows.Forms.MessageBox.Show(
                 $"RazerLite bu klasöre kopyalanamadı:\n{InstallDirectory}\n\nYönetici izni verilmezse program bulunduğu yerden çalışmaya devam eder.",
                 "RazerLite",
-                MessageBoxButton.OK,
-                MessageBoxImage.Warning);
+                System.Windows.Forms.MessageBoxButtons.OK,
+                System.Windows.Forms.MessageBoxIcon.Warning);
             SyncIfEnabled();
             return false;
         }
@@ -381,7 +380,7 @@ internal static class Autostart
         var forward = string.Join(' ', args.Where(a =>
             a.Equals(MinimizedArg, StringComparison.OrdinalIgnoreCase)
             || a.Equals(Updater.UpdatedArg, StringComparison.OrdinalIgnoreCase)));
-        App.ReleaseSingleInstance();
+        SingleInstance.Release();
         Process.Start(new ProcessStartInfo(InstalledExe, forward) { UseShellExecute = false });
         return true;
 #endif

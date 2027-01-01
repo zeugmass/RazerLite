@@ -12,16 +12,21 @@ namespace RazerLite;
 
 public partial class MainWindow : Window
 {
-    /// <summary>"RazerLite 0.16"; surum RazerLite.csproj &lt;Version&gt;'dan gelir (AppInfo).</summary>
-    public static readonly string AppTitle = "RazerLite " + AppInfo.VersionText;
+    private static readonly string AppTitle = AppInfo.Title;
 
     private HidWin.Device? _device;
     private bool _busy;
+    private bool _scanning;
 
     // Ek ozellikler
     private readonly Settings _settings;
-    private TrayIcon? _tray;
-    private TaskbarWidget? _taskbarWidget;
+    private readonly UiChannel _channel;   // tepsi, gorev cubugu seridi ve bildirimler arka plan isleminde
+    private readonly string _startPage;
+    private readonly TaskCompletionSource<DeviceState> _granted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly ManualResetEventSlim _mutexDone = new();
+    private string? _restoredPath;         // kayitli ayarin geri yazildigi (veya devralinan) baglantinin yolu
+    private bool _hiding;                  // pencere gizli; suren islem bitince arka plana devredilecek
+    private bool _released;                // fare arka plana devredildi, islem kapaniyor
     private HotKeys? _hotkeys;
     private DpiButtonWatcher? _dpiButtons;
     private int _dpiStepBusy;
@@ -32,7 +37,6 @@ public partial class MainWindow : Window
     private bool _started;
     private bool _exiting;
     private bool _syncingUi;
-    private bool _trayHintShown;
     private int _lastDpi;
     private int _lastHz;
     private Protocol.BatteryInfo? _lastBattery;
@@ -57,16 +61,15 @@ public partial class MainWindow : Window
     private static readonly Brush RedBrush = new SolidColorBrush(Color.FromRgb(0xE0, 0x50, 0x50));
     private static readonly Brush DimBrush = new SolidColorBrush(Color.FromRgb(0x77, 0x77, 0x77));
 
-    public MainWindow()
+    internal MainWindow(UiChannel channel, Settings settings, ChannelMessage init)
     {
         InitializeComponent();
+        _channel = channel;
+        _settings = settings;
+        _startPage = init.Text ?? "";
         Title = AppTitle;
         SidebarVersionText.Text = "v" + AppInfo.VersionText;
         AboutVersionText.Text = "Sürüm " + AppInfo.VersionText;
-
-        _settings = Settings.Load();
-        // Kayit defteri gercek durumdur; ayar dosyasini ona esitle.
-        _settings.StartWithWindows = Autostart.IsEnabled();
 
         _batteryTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(120) };
         _batteryTimer.Tick += BatteryTimer_Tick;
@@ -89,7 +92,13 @@ public partial class MainWindow : Window
         // Windows kapanirken/oturum kapanirken tepsiye kucultme yerine gercekten kapan.
         Application.Current.SessionEnding += (_, _) => _exiting = true;
 
-        InitTrayAndHotkeys();
+        if (init.Log is { Count: > 0 } log)
+        {
+            DebugBox.AppendText(string.Join(Environment.NewLine, log) + Environment.NewLine);
+            DebugBox.ScrollToEnd();
+        }
+
+        InitHotkeysAndWatcher();
         BuildHotkeyRows();
         SyncSettingsUi();
         int activeSlot = _settings.ActiveProfile;
@@ -107,6 +116,11 @@ public partial class MainWindow : Window
 
         UpdateDeviceCardFill();
         SizeChanged += (_, _) => UpdateUiScale();
+
+        ShowHandedState(init.State);
+        RestorePlacement(init.Placement);
+        OpenPage(_startPage);
+        InitChannel();
     }
 
     // Tasarim olcusu: bu boyuttan buyuk pencerede (tam ekran) arayuz orantili buyur.
@@ -192,18 +206,7 @@ public partial class MainWindow : Window
     private int ClampHz(int hz, out int wanted)
     {
         wanted = hz;
-        if (_device is null)
-        {
-            return hz;
-        }
-
-        var supported = Protocol.SupportedRates(_device);
-        if (supported.Contains(hz))
-        {
-            return hz;
-        }
-
-        return supported.OrderBy(h => Math.Abs(h - hz)).ThenByDescending(h => h).First();
+        return MouseOps.ClampHz(_device, hz);
     }
 
     private void SelectHz(int hz)
@@ -277,14 +280,6 @@ public partial class MainWindow : Window
     // Baslatma
     // ------------------------------------------------------------------
 
-    /// <summary>--minimized ile acildiginda: pencere gosterilmez, cihaz tepsiden acilir.</summary>
-    public void StartHidden()
-    {
-        WindowState = WindowState.Minimized;
-        Log("Tepside baslatildi (--minimized).");
-        Dispatcher.BeginInvoke(DispatcherPriority.Background, StartupAsync);
-    }
-
     private async void Window_ContentRendered(object sender, EventArgs e)
     {
         await StartupAsync();
@@ -298,11 +293,17 @@ public partial class MainWindow : Window
         }
 
         _started = true;
-        Log("========================================");
-        Log($"{AppTitle} baslatiliyor.");
-        Log("Mode -> WINDOWS HID");
-        Log("Desteklenen: " + string.Join(", ", HidWin.KnownDevices.Values.Select(d => d.Title).Distinct()));
-        Log("========================================");
+        Log("WINDOW -> pencere acildi, fare arka plandan devraliniyor");
+
+        // Arka plan suren islemi bitirip fareyi birakana kadar bekle; iki islem ayni anda komut gondermez.
+        _channel.Send(Msg.Take);
+        var state = await _granted.Task;
+        _autoRestoreAttempts = state.RestoreAttempts;
+        _pollingRestartTick = state.PollingRestartTick;
+        _lowBatteryWarnedAt = state.LowBatteryWarnedAt;
+        _restoredPath = state.Path;
+        ShowHandedState(state);
+        RegisterProfileHotkeys();
 
         await ConnectAsync();
         MaybeAutoCheckForUpdate();
@@ -315,6 +316,13 @@ public partial class MainWindow : Window
         try
         {
             _device = await Task.Run(() => HidWin.Open());
+            if (!string.Equals(_restoredPath, _device.Path, StringComparison.OrdinalIgnoreCase))
+            {
+                // Devir sirasinda baska baglantiya gecilmis: kayitli profil bu baglantida yeniden yazilir.
+                _autoRestoreAttempts = 0;
+                _restoredPath = _device.Path;
+            }
+
             DeviceSubtitle.Text = _device.Info.Title;
             SetLinkIcon(_device.Info.Mode == HidWin.LinkMode.Wired);
             Log($"DEVICE -> {_device.Info.Title} (VID=1532 PID={_device.Pid:X4})");
@@ -421,6 +429,18 @@ public partial class MainWindow : Window
 
     private IntPtr DeviceChangeHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        if (_hotkeys?.HandleMessage(msg, wParam) == true)
+        {
+            handled = true;
+            return IntPtr.Zero;
+        }
+
+        // Fare arka plandayken (devralmadan once, devrettikten sonra) USB ve guc olaylarini o izler.
+        if (!OwnsDevice)
+        {
+            return IntPtr.Zero;
+        }
+
         if (msg == WmPowerBroadcast)
         {
             int ev = wParam.ToInt32();
@@ -480,12 +500,12 @@ public partial class MainWindow : Window
     {
         _deviceChangeTimer.Stop();
         _deviceChangeTimer.Interval = TimeSpan.FromSeconds(1);
-        if (!_started || _exiting)
+        if (!OwnsDevice || _exiting)
         {
             return;
         }
 
-        if (_busy)
+        if (_busy || _scanning)
         {
             // Hz degisimi vb. surerken gelen olaylar: bitince tekrar bak.
             _deviceChangeTimer.Start();
@@ -494,7 +514,19 @@ public partial class MainWindow : Window
 
         bool force = _forceReconnect;
         _forceReconnect = false;
+        _scanning = true;
+        try
+        {
+            await ScanDevicesAsync(force);
+        }
+        finally
+        {
+            _scanning = false;
+        }
+    }
 
+    private async Task ScanDevicesAsync(bool force)
+    {
         List<string> paths;
         try
         {
@@ -584,37 +616,37 @@ public partial class MainWindow : Window
         {
             _autoRestoreAttempts = 0;
         }
+        else
+        {
+            _restoredPath = best;
+        }
 
         await ConnectAsync();
     }
 
     private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
-        if (!_exiting && _settings.MinimizeToTray && _tray is not null)
+        if (_released)
         {
-            // X'e basildi: kapatma, tepsiye kucult.
-            e.Cancel = true;
-            HideToTray();
             return;
         }
 
-        Log("GUI kapatiliyor...");
-        _batteryTimer.Stop();
-        _dpiTimer.Stop();
-        _deviceChangeTimer.Stop();
-        _hwndSource?.RemoveHook(DeviceChangeHook);
-        _hotkeys?.Dispose();
-        _hotkeys = null;
-        _tray?.Dispose();
-        _tray = null;
-        _taskbarWidget?.Dispose();
-        _taskbarWidget = null;
-        StopDpiButtons();
+        if (!_exiting && _settings.MinimizeToTray)
+        {
+            // X'e basildi: tepside arka plan kalir, bu islem biter.
+            e.Cancel = true;
+            _ = HideToTrayAsync();
+            return;
+        }
+
+        _exiting = true;
+        _released = true;
+        StopDeviceWork();
         if (_device is not null)
         {
             try
             {
-                Protocol.LeaveDriverModeAsync(_device).GetAwaiter().GetResult();
+                MouseOps.LeaveDriverModeBlocking(_device);
             }
             catch (Exception ex)
             {
@@ -624,57 +656,49 @@ public partial class MainWindow : Window
 
         _device?.Dispose();
         _device = null;
-        ToastWindow.CloseCurrent();
+        _channel.Send(Msg.Exit);
+        _channel.Drain();
+    }
+
+    private void StopDeviceWork()
+    {
+        _batteryTimer.Stop();
+        _dpiTimer.Stop();
+        _deviceChangeTimer.Stop();
+        _hwndSource?.RemoveHook(DeviceChangeHook);
+        _hotkeys?.Dispose();
+        _hotkeys = null;
+        StopDpiButtons();
     }
 
     private void Window_StateChanged(object? sender, EventArgs e)
     {
-        if (WindowState == WindowState.Minimized && _settings.MinimizeToTray && _tray is not null && IsVisible)
+        if (WindowState != WindowState.Minimized)
         {
-            HideToTray();
+            _wasMaximized = WindowState == WindowState.Maximized;
+        }
+
+        if (WindowState == WindowState.Minimized && _settings.MinimizeToTray && IsVisible)
+        {
+            _ = HideToTrayAsync();
         }
     }
 
     // ------------------------------------------------------------------
-    // Tepsi
+    // Arka plan islemi (tepsi, gorev cubugu seridi) ve devir
     // ------------------------------------------------------------------
 
-    private void InitTrayAndHotkeys()
+    /// <summary>Fare bu islemde mi.</summary>
+    private bool OwnsDevice => _granted.Task.IsCompletedSuccessfully && !_released;
+
+    private void InitHotkeysAndWatcher()
     {
         try
         {
-            var res = Application.GetResourceStream(new Uri("pack://application:,,,/razerlite.ico"));
-            using var stream = res!.Stream;
-            var icon = new System.Drawing.Icon(stream);
-
-            _tray = new TrayIcon(icon, AppTitle);
-            _tray.ShowRequested += ShowFromTray;
-            _tray.ExitRequested += ExitFromTray;
-            _tray.ProfileRequested += slot => _ = ApplyProfileAsync(slot, "tepsi");
-            _tray.AutostartToggled += on => SetAutostart(on);
-            _tray.MinimizeToTrayToggled += on => SetMinimizeToTray(on);
-            _tray.TaskbarWidgetToggled += SetTaskbarWidget;
-            _tray.TaskbarFieldToggled += ToggleTaskbarField;
-        }
-        catch (Exception ex)
-        {
-            Log("TRAY ERROR -> " + ex.Message);
-        }
-
-        ApplyTaskbarWidget();
-
-        try
-        {
-            _hotkeys = new HotKeys(this, slot => _ = ApplyProfileAsync(slot, HotkeyLabel(slot)));
-        }
-        catch (Exception ex)
-        {
-            Log("HOTKEY ERROR -> " + ex.Message);
-        }
-
-        try
-        {
-            InitDeviceWatcher();
+            var hwnd = new WindowInteropHelper(this).EnsureHandle();
+            _hotkeys = new HotKeys(hwnd, slot => _ = ApplyProfileAsync(slot, HotkeyLabel(slot)));
+            _hwndSource = HwndSource.FromHwnd(hwnd);
+            _hwndSource?.AddHook(DeviceChangeHook);
         }
         catch (Exception ex)
         {
@@ -682,20 +706,254 @@ public partial class MainWindow : Window
         }
     }
 
-    private void HideToTray()
+    private void InitChannel()
     {
-        Hide();
-        if (!_trayHintShown)
+        // Guncelleme kilidi arka planda: birakilmasi istenir ve yanit beklenir. Yanit havuz is parcaciginda okunur.
+        SingleInstance.RemoteRelease = () =>
         {
-            _trayHintShown = true;
-            _tray?.Balloon(AppTitle, "Tepside çalışmaya devam ediyor. Çift tık: göster · Sağ tık: profiller / çıkış.");
+            _mutexDone.Reset();
+            _channel.Send(Msg.MutexRelease);
+            _mutexDone.Wait(5000);
+        };
+        SingleInstance.RemoteReacquire = () => _channel.Send(Msg.MutexReacquire);
+
+        _channel.Listen(
+            message =>
+            {
+                if (message.Type == Msg.MutexDone)
+                {
+                    _mutexDone.Set();
+                    return;
+                }
+
+                Dispatcher.BeginInvoke(() => OnBackgroundMessage(message));
+            },
+            () => Dispatcher.BeginInvoke(() =>
+            {
+                // Arka plan beklenmedik bicimde kapandi: fareyi normal moda alip cik.
+                if (!_released)
+                {
+                    ExitFromTray();
+                }
+            }));
+    }
+
+    private void OnBackgroundMessage(ChannelMessage message)
+    {
+        switch (message.Type)
+        {
+            case Msg.Granted:
+                _granted.TrySetResult(message.State ?? new DeviceState());
+                break;
+            case Msg.Show:
+                ShowFromTray();
+                OpenPage(message.Text);
+                break;
+            case Msg.Profile:
+                _ = ApplyProfileAsync(message.Value, "tepsi");
+                break;
+            case Msg.Autostart:
+                SetAutostart(message.Value != 0);
+                break;
+            case Msg.MinimizeToTray:
+                SetMinimizeToTray(message.Value != 0);
+                break;
+            case Msg.Widget:
+                SetTaskbarWidget(message.Value != 0);
+                break;
+            case Msg.WidgetField:
+                ToggleTaskbarField((TaskbarFields)message.Value);
+                break;
+            case Msg.Exit:
+                ExitFromTray();
+                break;
+            case Msg.Log:
+                DebugBox.AppendText(message.Text + Environment.NewLine);
+                DebugBox.ScrollToEnd();
+                break;
         }
     }
 
-    public void ShowFromTray()
+    /// <summary>Ayar dosyasini yazar ve arka plandaki tepsi menusunu / seridi gunceller.</summary>
+    private void SaveSettings()
     {
+        _settings.Save();
+        SendSettings();
+    }
+
+    private void SendSettings() =>
+        _channel.Send(new ChannelMessage { Type = Msg.Settings, Settings = _settings });
+
+    private DeviceState CurrentState() => new()
+    {
+        Connected = _device is not null,
+        Path = _device?.Path,
+        Title = _device?.Info.Title,
+        Dpi = _lastDpi,
+        Hz = _lastHz,
+        Battery = _lastBattery?.Percent,
+        Charging = _lastBattery?.Charging == true,
+        RestoreAttempts = _autoRestoreAttempts,
+        PollingRestartTick = _pollingRestartTick,
+        LowBatteryWarnedAt = _lowBatteryWarnedAt,
+    };
+
+    /// <summary>Arka planin son bildigi degerler; fare okunana kadar pencere bos gorunmesin.</summary>
+    private void ShowHandedState(DeviceState? state)
+    {
+        if (state is not { Connected: true })
+        {
+            return;
+        }
+
+        DeviceSubtitle.Text = state.Title ?? "";
+        _lastDpi = state.Dpi;
+        _lastHz = state.Hz;
+        if (state.Dpi > 0 && state.Hz > 0)
+        {
+            DpiBox.Text = state.Dpi.ToString();
+            SelectHz(state.Hz);
+            CurrentText.Text = $"Mevcut: {state.Dpi} DPI · {state.Hz} Hz";
+        }
+
+        if (state.Battery is int pct)
+        {
+            ShowBattery(new Protocol.BatteryInfo(pct, state.Charging, 0x02));
+        }
+    }
+
+    private void RestorePlacement(WindowPlacement? placement)
+    {
+        if (placement is null)
+        {
+            return;
+        }
+
+        StagesExpander.IsExpanded = placement.StagesExpanded;
+        OpenPage(placement.Page);
+
+        // Ekran cikarilmis olabilir: baslik cubugu gorunur bir alanda degilse ortada ac.
+        var screen = new Rect(SystemParameters.VirtualScreenLeft, SystemParameters.VirtualScreenTop,
+            SystemParameters.VirtualScreenWidth, SystemParameters.VirtualScreenHeight);
+        if (placement.Width >= MinWidth && placement.Height > 0
+            && screen.Contains(new Point(placement.Left + placement.Width / 2, placement.Top + 20)))
+        {
+            WindowStartupLocation = WindowStartupLocation.Manual;
+            Left = placement.Left;
+            Top = placement.Top;
+            Width = placement.Width;
+            Height = placement.Height;
+        }
+
+        if (placement.Maximized)
+        {
+            WindowState = WindowState.Maximized;
+        }
+    }
+
+    private WindowPlacement CurrentPlacement()
+    {
+        var bounds = RestoreBounds;
+        if (bounds.IsEmpty)
+        {
+            bounds = new Rect(Left, Top, Width, Height);
+        }
+
+        return new WindowPlacement
+        {
+            Left = bounds.Left,
+            Top = bounds.Top,
+            Width = bounds.Width,
+            Height = bounds.Height,
+            Maximized = _wasMaximized,
+            Page = NavAbout.IsChecked == true ? "about" : NavSettings.IsChecked == true ? "settings" : "home",
+            StagesExpanded = StagesExpander.IsExpanded,
+        };
+    }
+
+    private bool _wasMaximized;
+
+    private void OpenPage(string? page)
+    {
+        var nav = page switch { "about" => NavAbout, "settings" => NavSettings, "home" => NavHome, _ => null };
+        if (nav is not null)
+        {
+            nav.IsChecked = true;
+        }
+    }
+
+    /// <summary>
+    /// Pencereyi hemen gizler. Suren yazma, indirme veya kaydirici beklemesi bitince fareyi arka plana
+    /// birakir ve bu islem kapanir. O arada pencere yeniden istenirse kapanmaktan vazgecilir.
+    /// </summary>
+    private async Task HideToTrayAsync()
+    {
+        if (_hiding || _released)
+        {
+            return;
+        }
+
+        _hiding = true;
+        Hide();
+        if (_capturingHotkey != 0)
+        {
+            CancelHotkeyCapture();
+        }
+
+        // Kaydiricilar yazmadan once 250 ms bekler; bu kadar sure bos kalinca yazilacak bir sey yoktur.
+        var idleSince = Environment.TickCount64;
+        while (Environment.TickCount64 - idleSince < 350)
+        {
+            await Task.Delay(50);
+            if (!_hiding || _exiting || _released)
+            {
+                return;
+            }
+
+            if (!OwnsDevice || _busy || _dpiStepBusy != 0 || _dpiPollRunning || _scanning || _firmwareBusy || _installingUpdate)
+            {
+                idleSince = Environment.TickCount64;
+            }
+        }
+
+        Log("WINDOW -> kapatiliyor, fare arka plana birakiliyor");
+        var state = CurrentState();
+        if (_forceReconnect)
+        {
+            state.RestoreAttempts = 0;
+        }
+
+        _released = true;
+        StopDeviceWork();
+        _device?.Dispose();
+        _device = null;
+        var lines = DebugBox.Text.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        _channel.Send(new ChannelMessage
+        {
+            Type = Msg.Release,
+            Settings = _settings,
+            State = state,
+            Placement = CurrentPlacement(),
+            Log = lines.TakeLast(400).ToList(),
+        });
+        _channel.Drain();
+        Application.Current.Shutdown();
+    }
+
+    private void ShowFromTray()
+    {
+        if (_released)
+        {
+            return;
+        }
+
+        _hiding = false;
         // Once Normal: Minimized durumda Show() cagrilirsa StateChanged tetiklenir ve pencere tekrar gizlenir.
-        WindowState = WindowState.Normal;
+        if (WindowState == WindowState.Minimized)
+        {
+            WindowState = _wasMaximized ? WindowState.Maximized : WindowState.Normal;
+        }
+
         Show();
         Activate();
         Topmost = true;
@@ -708,54 +966,6 @@ public partial class MainWindow : Window
         Close();
     }
 
-    private void ApplyTaskbarWidget()
-    {
-        if (_settings.TaskbarWidgetFields == TaskbarFields.None)
-        {
-            _settings.TaskbarWidgetFields = TaskbarFields.All;
-        }
-
-        _tray?.SetTaskbarWidget(_settings.ShowTaskbarWidget, _settings.TaskbarWidgetFields);
-        if (!_settings.ShowTaskbarWidget)
-        {
-            _taskbarWidget?.Dispose();
-            _taskbarWidget = null;
-            _tray?.SetIconVisible(true);
-            return;
-        }
-
-        if (_taskbarWidget is not null)
-        {
-            return;
-        }
-
-        try
-        {
-            var res = Application.GetResourceStream(new Uri("pack://application:,,,/razerlite.ico"));
-            using var stream = res!.Stream;
-            using var icon = new System.Drawing.Icon(stream);
-            var widget = new TaskbarWidget(icon);
-            widget.Clicked += () => Dispatcher.BeginInvoke(ShowFromTray);
-            widget.MenuRequested += () => Dispatcher.BeginInvoke(() => _tray?.ShowMenu(System.Windows.Forms.Cursor.Position));
-            // Serit gorunurken tepsi ikonu gereksiz; gorunmezse (dikey cubuk, Explorer yok) programa tepsiden ulasilir.
-            widget.ShownChanged += shown => Dispatcher.BeginInvoke(() =>
-            {
-                if (ReferenceEquals(_taskbarWidget, widget))
-                {
-                    _tray?.SetIconVisible(!shown);
-                }
-            });
-            widget.SetFields(_settings.TaskbarWidgetFields);
-            _taskbarWidget = widget;
-            UpdateTaskbarWidget();
-        }
-        catch (Exception ex)
-        {
-            Log("TASKBAR WIDGET ERROR -> " + ex.Message);
-            _tray?.SetIconVisible(true);
-        }
-    }
-
     private void ToggleTaskbarField(TaskbarFields field)
     {
         var next = _settings.TaskbarWidgetFields ^ field;
@@ -766,70 +976,25 @@ public partial class MainWindow : Window
         }
 
         _settings.TaskbarWidgetFields = next;
-        _settings.Save();
-        _taskbarWidget?.SetFields(next);
-        _tray?.SetTaskbarWidget(_settings.ShowTaskbarWidget, next);
+        SaveSettings();
         Log($"GOREV CUBUGU ALANLARI -> {next}");
     }
 
     private void SetTaskbarWidget(bool on)
     {
         _settings.ShowTaskbarWidget = on;
-        _settings.Save();
+        SaveSettings();
         Log($"GOREV CUBUGU SERIDI -> {(on ? "ACIK" : "KAPALI")}");
         SyncSettingsUi();
-        ApplyTaskbarWidget();
     }
 
-    private void UpdateTaskbarWidget()
-    {
-        if (_taskbarWidget is null)
-        {
-            return;
-        }
-
-        _taskbarWidget.SetValues(
-            _device is not null,
-            _lastDpi > 0 ? _lastDpi : null,
-            _lastHz > 0 ? _lastHz : null,
-            _lastBattery?.Percent,
-            _lastBattery?.Charging == true);
-    }
-
+    /// <summary>Tepsi ipucu ve gorev cubugu seridi arka planda; yeni degerleri ona gonderir.</summary>
     private void UpdateTrayToolTip()
     {
-        UpdateTaskbarWidget();
-        if (_tray is null)
+        if (OwnsDevice)
         {
-            return;
+            _channel.Send(new ChannelMessage { Type = Msg.State, State = CurrentState() });
         }
-
-        var parts = new List<string> { AppTitle };
-        if (_device is not null)
-        {
-            parts.Add(_device.Info.Title);
-        }
-        else
-        {
-            parts.Add("cihaz bekleniyor");
-        }
-
-        if (_device is not null && _lastDpi > 0)
-        {
-            parts.Add($"{_lastDpi} DPI");
-        }
-
-        if (_device is not null && _lastHz > 0)
-        {
-            parts.Add($"{_lastHz} Hz");
-        }
-
-        if (_device is not null && _lastBattery?.Percent is int pct)
-        {
-            parts.Add($"Pil %{pct}" + (_lastBattery.Charging ? " (şarj)" : ""));
-        }
-
-        _tray.SetToolTip(string.Join(" · ", parts));
     }
 
     // ------------------------------------------------------------------
@@ -848,8 +1013,7 @@ public partial class MainWindow : Window
             AutoUpdateCheck.IsChecked = _settings.AutoCheckUpdates;
             DebugLogSwitch.IsChecked = _settings.ShowDebugLog;
             ApplyDebugLogVisibility(_settings.ShowDebugLog);
-            _tray?.SetChecks(_settings.StartWithWindows, _settings.MinimizeToTray);
-            _tray?.SetTaskbarWidget(_settings.ShowTaskbarWidget, _settings.TaskbarWidgetFields);
+            SendSettings();
             RefreshHotkeyUi();
         }
         finally
@@ -869,7 +1033,7 @@ public partial class MainWindow : Window
         {
             Autostart.Set(on);
             _settings.StartWithWindows = on;
-            _settings.Save();
+            SaveSettings();
             Log($"AUTOSTART -> {(on ? "ACIK" : "KAPALI")}");
         }
         catch (Exception ex)
@@ -890,7 +1054,7 @@ public partial class MainWindow : Window
         }
 
         _settings.MinimizeToTray = on;
-        _settings.Save();
+        SaveSettings();
         Log($"TEPSIYE KUCULT -> {(on ? "ACIK" : "KAPALI")}");
         SyncSettingsUi();
     }
@@ -923,7 +1087,7 @@ public partial class MainWindow : Window
         }
 
         _settings.LowBatteryWarn = LowBatteryCheck.IsChecked == true;
-        _settings.Save();
+        SaveSettings();
         if (!_settings.LowBatteryWarn)
         {
             _lowBatteryWarnedAt = null;
@@ -941,7 +1105,7 @@ public partial class MainWindow : Window
 
         bool on = DebugLogSwitch.IsChecked == true;
         _settings.ShowDebugLog = on;
-        _settings.Save();
+        SaveSettings();
         ApplyDebugLogVisibility(on);
         Log($"DEBUG LOG -> {(on ? "ACIK" : "KAPALI")}");
     }
@@ -1181,11 +1345,10 @@ public partial class MainWindow : Window
     private bool _installingUpdate;
 
     private bool _autoUpdateCheckRunning;
-    private string? _updateNotifiedTag;
 
     /// <summary>
-    /// Her acilista (Windows ile baslarken dahil) ayar aciksa sessizce denetle. Oturum acilirken ag
-    /// henuz hazir olmayabilir; basarisiz denetim birkac kez tekrarlanir.
+    /// Ayar aciksa pencere acilinca sessizce denetle; sonuc Hakkinda sayfasinda gorunur. Windows acilisindaki
+    /// denetimi ve bildirimi arka plan yapar. Basarisiz denetim birkac kez tekrarlanir.
     /// </summary>
     private async void MaybeAutoCheckForUpdate()
     {
@@ -1216,40 +1379,6 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>Sag altta tiklanabilir bildirim; tam ekran oyun/sunum bitene kadar (en fazla 30 dk) bekler.</summary>
-    private async void NotifyUpdateAvailable(Updater.Release release)
-    {
-        if (_updateNotifiedTag == release.Tag)
-        {
-            return;
-        }
-
-        _updateNotifiedTag = release.Tag;
-        for (int i = 0; i < 60 && !ToastWindow.CanShowNow(); i++)
-        {
-            await Task.Delay(TimeSpan.FromSeconds(30));
-        }
-
-        if (_exiting || _installingUpdate || !ToastWindow.CanShowNow())
-        {
-            return;
-        }
-
-        Log($"UPDATE -> bildirim gosterildi ({release.Tag})");
-        ToastWindow.Show(
-            $"{AppTitle} · Güncelleme mevcut",
-            $"Yeni sürüm {release.Tag} yayında (bu sürüm {AppInfo.VersionText}). Güncellemek için tıkla.",
-            seconds: 30,
-            accent: System.Windows.Media.Color.FromRgb(0x44, 0xD6, 0x2C),
-            onClick: OpenUpdatePage);
-    }
-
-    private void OpenUpdatePage()
-    {
-        ShowFromTray();
-        NavAbout.IsChecked = true;
-    }
-
     /// <returns>Denetim tamamlandiysa (yeni surum olsun olmasin) true; ag hatasinda false.</returns>
     private async Task<bool> CheckForUpdateAsync(bool manual)
     {
@@ -1269,7 +1398,7 @@ public partial class MainWindow : Window
         {
             var release = await Updater.GetLatestAsync();
             _settings.LastUpdateCheckUtc = DateTime.UtcNow;
-            _settings.Save();
+            SaveSettings();
 
             if (release is null)
             {
@@ -1288,11 +1417,6 @@ public partial class MainWindow : Window
             ShowUpdate(release, release.AssetUrl is null
                 ? $"Yeni sürüm {release.Tag} var, ama release'e exe eklenmemiş."
                 : $"Yeni sürüm mevcut: {release.Tag} (bu sürüm {AppInfo.VersionText})");
-            if (!manual && release.AssetUrl is not null)
-            {
-                NotifyUpdateAvailable(release);
-            }
-
             return true;
         }
         catch (Exception ex)
@@ -1379,7 +1503,9 @@ public partial class MainWindow : Window
             UpdateInstallText.Text = "Yeniden başlatılıyor…";
             _exiting = true;
             Updater.ReplaceAndRestart(path);
-            Application.Current.Shutdown();
+            _released = true;
+            _channel.Send(Msg.Exit);
+            _channel.Drain();
             Environment.Exit(0);
         }
         catch (Exception ex)
@@ -1419,7 +1545,7 @@ public partial class MainWindow : Window
         }
 
         _settings.AutoCheckUpdates = AutoUpdateCheck.IsChecked == true;
-        _settings.Save();
+        SaveSettings();
         Log($"OTOMATIK GUNCELLEME DENETIMI -> {(_settings.AutoCheckUpdates ? "ACIK" : "KAPALI")}");
         MaybeAutoCheckForUpdate();
     }
@@ -1472,7 +1598,6 @@ public partial class MainWindow : Window
 
             DeleteProfileButton.IsEnabled = !_busy && ProfileBox.SelectedIndex >= 0;
 
-            _tray?.SetProfiles(_settings.Profiles, _settings.ProfileHotkeys);
             RegisterProfileHotkeys();
             RefreshHotkeyUi();
         }
@@ -1571,7 +1696,7 @@ public partial class MainWindow : Window
             Log($"PROFIL KAYDEDILDI -> {selected + 1}. {name}: {dpi} DPI / {created.RatesText} ({HotkeyLabel(selected + 1)})");
         }
 
-        _settings.Save();
+        SaveSettings();
         RefreshProfileUi(selected);
     }
 
@@ -1602,7 +1727,7 @@ public partial class MainWindow : Window
             _settings.ActiveProfile--;
         }
 
-        _settings.Save();
+        SaveSettings();
         Log($"PROFIL SILINDI -> {p.Name}");
         RefreshProfileUi();
     }
@@ -1632,7 +1757,7 @@ public partial class MainWindow : Window
 
         if (!quiet && _lastDpi == p.Dpi && _lastHz == profileHz)
         {
-            _tray?.Balloon(AppTitle, $"{p.Name} uygulandı: {p.Dpi} DPI · {profileHz} Hz");
+            _channel.Send(Msg.Balloon, title: AppTitle, text: $"{p.Name} uygulandı: {p.Dpi} DPI · {profileHz} Hz");
         }
     }
 
@@ -1703,7 +1828,7 @@ public partial class MainWindow : Window
         _settings.LastDpi = dpi;
         _settings.LastHz = hz;
         _settings.LastLinkWired = wired;
-        _settings.Save();
+        SaveSettings();
         Log(slot > 0
             ? $"PROFIL {slot} -> sonraki acilista geri yuklenecek"
             : $"SON AYAR -> sonraki acilista geri yuklenecek ({dpi} DPI / {hz} Hz)");
@@ -1726,12 +1851,8 @@ public partial class MainWindow : Window
             var b = await Protocol.GetBatteryAsync(_device, background ? 800 : Protocol.DefaultBudgetMs);
             if (b.Percent is int pct)
             {
-                _lastBattery = b;
                 _batteryBusyLogged = false;
-                BatteryText.Text = $"Pil %{pct}" + (b.Charging ? "  ⚡" : "");
-                BatteryText.Foreground = pct >= 50 ? GreenBrush : pct >= _settings.LowBatteryPercent ? AmberBrush : RedBrush;
-                SetBatteryRing(pct);
-                LinkText.Text = b.Charging ? "Şarj oluyor" : "Bağlı";
+                ShowBattery(b);
                 Log($"BATTERY -> %{pct}{(b.Charging ? " (sarj)" : "")}");
                 UpdateTrayToolTip();
                 MaybeWarnLowBattery(pct, b.Charging);
@@ -1770,6 +1891,16 @@ public partial class MainWindow : Window
         UpdateTrayToolTip();
         UpdateDongleArt();
         return false;
+    }
+
+    private void ShowBattery(Protocol.BatteryInfo b)
+    {
+        int pct = b.Percent ?? 0;
+        _lastBattery = b;
+        BatteryText.Text = $"Pil %{pct}" + (b.Charging ? "  ⚡" : "");
+        BatteryText.Foreground = pct >= 50 ? GreenBrush : pct >= _settings.LowBatteryPercent ? AmberBrush : RedBrush;
+        SetBatteryRing(pct);
+        LinkText.Text = b.Charging ? "Şarj oluyor" : "Bağlı";
     }
 
     /// <summary>
@@ -1821,7 +1952,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (!ToastWindow.CanShowNow())
+        if (!Notify.CanShowNow())
         {
             if (!_lowBatteryDeferLogged)
             {
@@ -1837,9 +1968,7 @@ public partial class MainWindow : Window
         Log($"BATTERY WARN -> %{percent} (esik %{threshold})");
         StatusText.Text = $"Düşük pil: %{percent}";
         BatteryText.Foreground = RedBrush;
-        ToastWindow.Show(
-            $"{AppTitle} · Düşük pil",
-            $"Fare pili %{percent}. Şarja takmanı öneririm.");
+        _channel.Send(Msg.Toast, title: $"{AppTitle} · Düşük pil", text: $"Fare pili %{percent}. Şarja takmanı öneririm.");
     }
 
     private async Task ReadTimeToSleepAsync()
@@ -2331,7 +2460,7 @@ public partial class MainWindow : Window
         if (!string.IsNullOrEmpty(folder))
         {
             _settings.FirmwareDirectory = folder;
-            _settings.Save();
+            SaveSettings();
         }
 
         int generation = _firmwareGeneration;
@@ -2732,7 +2861,7 @@ public partial class MainWindow : Window
         }
 
         _settings.LastDongleLeds = values;
-        _settings.Save();
+        SaveSettings();
     }
 
     private void ShowDongleLed(byte mode, bool live = true)
@@ -3399,7 +3528,7 @@ public partial class MainWindow : Window
 
     private void RegisterProfileHotkeys()
     {
-        if (_hotkeys is null || _capturingHotkey != 0)
+        if (_hotkeys is null || _capturingHotkey != 0 || !OwnsDevice)
         {
             return;
         }
@@ -3434,7 +3563,7 @@ public partial class MainWindow : Window
     {
         _capturingHotkey = 0;
         _settings.ProfileHotkeys = HotKeys.Defaults();
-        _settings.Save();
+        SaveSettings();
         HotkeyStatusText.Text = "Kısayollar Ctrl+Alt+1…5 oldu.";
         Log("HOTKEY -> varsayilan");
         RegisterProfileHotkeys();
@@ -3463,7 +3592,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (!HotKeys.TryFromKey(e, out var binding, out var error))
+        if (!HotKeyCapture.TryFromKey(e, out var binding, out var error))
         {
             if (error is not null)
             {
@@ -3488,7 +3617,7 @@ public partial class MainWindow : Window
     private void SaveHotkey(int slot, HotkeyBinding binding)
     {
         _settings.ProfileHotkeys[slot - 1] = binding;
-        _settings.Save();
+        SaveSettings();
         _capturingHotkey = 0;
         HotkeyStatusText.Text = binding.IsBound
             ? $"Profil {slot}: {HotKeys.Label(binding)}"
@@ -3555,20 +3684,12 @@ public partial class MainWindow : Window
 
         try
         {
-            var set = await Protocol.GetDpiStagesAsync(_device);
-            if (set.Stages.Count == 0)
+            var result = await MouseOps.StepStageAsync(_device, step, Log);
+            if (result is null)
             {
                 return;
             }
 
-            int count = set.Stages.Count;
-            int next = set.Active + step;
-            if (next > count) next = 1;
-            if (next < 1) next = count;
-
-            var dpis = set.Stages.OrderBy(s => s.Index).Select(s => s.X).ToList();
-            Log($"DPI TUSU -> kademe {set.Active} => {next}");
-            var result = await Protocol.SetDpiStagesAsync(_device, next, dpis);
             if (!StageBoxes.Any(b => b.IsKeyboardFocusWithin))
             {
                 FillStagesUi(result);
@@ -3806,14 +3927,11 @@ public partial class MainWindow : Window
     }
 
     /// <summary>Kablosuz baglantida BUSY/TIMEOUT: fare hareket ediyor veya uykuda. Log/durum metni icin.</summary>
-    private static string Transient(byte status) =>
-        $"{Protocol.StatusText(status)} (fare hareket ediyor / uykuda)";
+    private static string Transient(byte status) => MouseOps.Transient(status);
 
-    private static string DpiText((int X, int Y, byte Status) d) =>
-        Protocol.IsSuccess(d.Status) ? $"{d.X} x {d.Y}" : Transient(d.Status);
+    private static string DpiText((int X, int Y, byte Status) d) => MouseOps.DpiText(d);
 
-    private static string HzText((int? Hz, byte Raw, byte Status) p) =>
-        Protocol.IsSuccess(p.Status) && p.Hz is int hz ? $"{hz} Hz" : Transient(p.Status);
+    private static string HzText((int? Hz, byte Raw, byte Status) p) => MouseOps.HzText(p);
 
     /// <summary>
     /// Cihazi okur. Dongle uzerinden fare hareket ederken/uykudayken komutlar BUSY/TIMEOUT
@@ -3947,57 +4065,19 @@ public partial class MainWindow : Window
             return;
         }
 
-        var hz = ClampHz(SelectedHz(), out var wantedHz);
         SetBusy(true);
 
         try
         {
-            Log("========================================");
-            Log("APPLY BASLATILDI");
-            if (hz != wantedHz)
-            {
-                Log($"POLLING -> {wantedHz} Hz bu baglantida ({_device.Info.ModeText}) desteklenmiyor, {hz} Hz uygulanacak");
-            }
-            Log($"TARGET -> DPI={dpi} / POLLING={hz} Hz");
-            await Protocol.EnsureDriverModeAsync(_device, Log);
-
-            StatusText.Text = $"DPI {dpi} uygulaniyor...";
-            Log($"DPI SET -> {dpi}");
-            var dpiResult = await Protocol.SetDpiAsync(_device, dpi);
-            Log($"DPI READBACK -> {DpiText(dpiResult)}");
-
-            Log("DEVICE SETTLE -> 150 ms");
-            await Task.Delay(150);
-
-            StatusText.Text = $"Polling {hz} Hz uygulaniyor...";
-            Log($"POLLING SET -> {hz} Hz");
-            _pollingRestartTick = Environment.TickCount64;
-            var pollResult = await Protocol.SetPollingAsync(_device, hz, Log);
-            Log($"POLLING READBACK -> {HzText(pollResult)}");
-
-            if (Protocol.IsSuccess(pollResult.Status) && pollResult.Hz is int got && got != hz)
-            {
-                // Dongle komutu kabul etti ama deger degismedi (genelde fare o an hareket ediyordu): bir kez daha dene.
-                StatusText.Text = $"Polling {hz} Hz tekrar deneniyor...";
-                Log($"POLLING RETRY -> okunan {got} Hz, hedef {hz} Hz; komut tekrarlaniyor");
-                await Task.Delay(300);
-                _pollingRestartTick = Environment.TickCount64;
-                pollResult = await Protocol.SetPollingAsync(_device, hz, Log);
-                Log($"POLLING READBACK -> {HzText(pollResult)}");
-            }
-
-            StatusText.Text = "Dogrulaniyor...";
-            Log("========================================");
-            Log("VERIFICATION BASLATILDI");
-            // Hz yazimi dongle'i yeniden numaralandirir; mod bu tutamakta tekrar yazilir.
-            await Protocol.EnsureDriverModeAsync(_device, Log);
-
-            var verifyPoll = await Protocol.GetPollingAsync(_device);
-            var verifyDpi = await Protocol.GetDpiAsync(_device);
-            Log($"VERIFY READBACK -> DPI={DpiText(verifyDpi)} / Polling={HzText(verifyPoll)}");
-
-            bool dpiVerified = Protocol.IsSuccess(verifyDpi.Status);
-            bool pollVerified = Protocol.IsSuccess(verifyPoll.Status) && verifyPoll.Hz is not null;
+            var result = await MouseOps.ApplyAsync(_device, dpi, SelectedHz(), Log,
+                text => StatusText.Text = text,
+                () => _pollingRestartTick = Environment.TickCount64);
+            _restoredPath = _device.Path;
+            int hz = result.Hz;
+            var verifyPoll = result.Poll;
+            var verifyDpi = result.Dpi;
+            bool dpiVerified = result.DpiVerified;
+            bool pollVerified = result.PollVerified;
 
             if (dpiVerified)
             {

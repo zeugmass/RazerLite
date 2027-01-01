@@ -904,13 +904,21 @@
                     <!-- Gorsellerin sol/sag kenarindaki ince cerceve cizgileri kirpilir; iki gorselin kadraji ayni. -->
                     <Image x:Name="StickDongleImage" Stretch="Fill" RenderOptions.BitmapScalingMode="HighQuality">
                         <Image.Source>
-                            <CroppedBitmap Source="/Assets/razer_dongle_mid_empty.png" SourceRect="12,0,1944,1200"/>
+                            <CroppedBitmap SourceRect="6,0,972,600">
+                                <CroppedBitmap.Source>
+                                    <BitmapImage UriSource="/Assets/razer_dongle_mid_empty.png" DecodePixelWidth="1016"/>
+                                </CroppedBitmap.Source>
+                            </CroppedBitmap>
                         </Image.Source>
                     </Image>
                     <!-- Fare kabloyla sarj olurken: kablo fareye takili hali, ayni zemin (UpdateDongleArt yumusak gecisle acar) -->
                     <Image x:Name="StickDongleDetached" Stretch="Fill" Opacity="0" RenderOptions.BitmapScalingMode="HighQuality">
                         <Image.Source>
-                            <CroppedBitmap Source="/Assets/razer_mouse_same_bg_plugged.png" SourceRect="12,0,1944,1200"/>
+                            <CroppedBitmap SourceRect="6,0,972,600">
+                                <CroppedBitmap.Source>
+                                    <BitmapImage UriSource="/Assets/razer_mouse_same_bg_plugged.png" DecodePixelWidth="1016"/>
+                                </CroppedBitmap.Source>
+                            </CroppedBitmap>
                         </Image.Source>
                     </Image>
                 </Grid>

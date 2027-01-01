@@ -264,7 +264,7 @@ internal static class Updater
 
     private static void Launch(string exe, string args)
     {
-        App.ReleaseSingleInstance();
+        SingleInstance.Release();
         try
         {
             if (Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = false }) is null)
@@ -274,7 +274,7 @@ internal static class Updater
         }
         catch
         {
-            App.ReacquireSingleInstance();
+            SingleInstance.Reacquire();
             throw;
         }
     }

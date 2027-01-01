@@ -12,4 +12,7 @@ internal static class AppInfo
     /// <summary>"0.16" veya "0.16.1" (yama 0 ise yazilmaz).</summary>
     public static string VersionText =>
         Version.Build > 0 ? $"{Version.Major}.{Version.Minor}.{Version.Build}" : $"{Version.Major}.{Version.Minor}";
+
+    /// <summary>"RazerLite 0.16"; pencere basligi, tepsi ve bildirimlerde kullanilir.</summary>
+    public static string Title { get; } = "RazerLite " + VersionText;
 }

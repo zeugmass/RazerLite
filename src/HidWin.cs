@@ -233,6 +233,18 @@ internal static class HidWin
         return read;
     }
 
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CancelIoEx(SafeFileHandle handle, IntPtr overlapped);
+
+    /// <summary>Baska is parcacigindaki bekleyen ReadInputReport'u -1 ile dondurur.</summary>
+    public static void CancelRead(SafeFileHandle handle)
+    {
+        if (!handle.IsClosed && !handle.IsInvalid)
+        {
+            CancelIoEx(handle, IntPtr.Zero);
+        }
+    }
+
     /// <summary>Paylasimli acar; acilamazsa null (arayuz taramasinda kullanilir).</summary>
     public static Device? TryOpenPath(string path)
     {

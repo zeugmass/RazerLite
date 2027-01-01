@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -12,7 +11,6 @@ namespace RazerLite;
 /// </summary>
 internal sealed class ToastWindow : Window
 {
-    private static ToastWindow? _current;
     private readonly DispatcherTimer _closeTimer;
 
     private ToastWindow(string title, string message, int seconds, Color? accentColor, Action? onClick)
@@ -102,35 +100,16 @@ internal sealed class ToastWindow : Window
         Closed += (_, _) =>
         {
             _closeTimer.Stop();
-            if (_current == this)
-            {
-                _current = null;
-            }
         };
     }
 
-    /// <param name="onClick">Bildirime (kapat dugmesi disinda) tiklaninca calisir.</param>
-    public static void Show(string title, string message, int seconds = 15, Color? accent = null, Action? onClick = null)
+    /// <summary>Bildirimi gosterir; kapaninca clicked ile haber verir.</summary>
+    public static void Run(string title, string message, int seconds, Color? accent, bool clickable, Action<bool> onClosed)
     {
-        _current?.Close();
-        _current = new ToastWindow(title, message, seconds, accent, onClick);
-        _current.Show();
-    }
-
-    public static void CloseCurrent() => _current?.Close();
-
-    // QUERY_USER_NOTIFICATION_STATE: 2 BUSY, 3 D3D tam ekran, 4 sunum, 7 tam ekran UWP, 1 kilit ekrani.
-    [DllImport("shell32.dll")]
-    private static extern int SHQueryUserNotificationState(out int state);
-
-    /// <summary>Tam ekran oyun/sunum veya kilit ekrani yoksa true.</summary>
-    public static bool CanShowNow()
-    {
-        if (SHQueryUserNotificationState(out int state) != 0)
-        {
-            return true;
-        }
-
-        return state is not (1 or 2 or 3 or 4 or 7);
+        bool clicked = false;
+        var toast = new ToastWindow(title, message, seconds, accent, clickable ? () => clicked = true : null);
+        // Tiklama islemi Close'dan sonra calisir; sonuc bir sonraki turda okunur.
+        toast.Closed += (_, _) => toast.Dispatcher.BeginInvoke(() => onClosed(clicked));
+        toast.Show();
     }
 }

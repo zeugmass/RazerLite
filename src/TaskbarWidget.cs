@@ -3,7 +3,6 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Runtime.InteropServices;
-using System.Windows.Automation;
 using Microsoft.Win32;
 
 namespace RazerLite;
@@ -21,7 +20,7 @@ public enum TaskbarFields
 /// <summary>
 /// Gorev cubugunda bildirim alaninin solunda ikon + DPI / polling gosteren saydam serit.
 /// Explorer'in gorev cubuguna cocuk pencere olarak eklenir. Kendi is parcaciginda calisir:
-/// capraz surec cocuk pencere iki surecin girdi kuyrugunu baglar, WPF arayuzu takilirsa gorev cubugu takilmasin.
+/// capraz surec cocuk pencere iki surecin girdi kuyrugunu baglar, ana is parcacigi takilirsa gorev cubugu takilmasin.
 /// </summary>
 internal sealed class TaskbarWidget : IDisposable
 {
@@ -51,8 +50,10 @@ internal sealed class TaskbarWidget : IDisposable
     private readonly CancellationTokenSource _cts = new();
     // Gorev cubugu dugmelerinin ekran x araliklari (sol, sag, ...); null = olculemedi.
     private volatile int[]? _buttons;
+    private TaskbarButtons? _reader; // yalnizca olcum is parcaciginda
     private bool _compact;
     private int _fullWidth;
+    private long _grewAt = long.MinValue / 2; // seridin son genisledigi an
 
     /// <summary>Seride sol tiklandi. Widget is parcaciginda tetiklenir.</summary>
     public event Action? Clicked;
@@ -187,27 +188,19 @@ internal sealed class TaskbarWidget : IDisposable
             return null;
         }
 
-        var root = AutomationElement.FromHandle(bar);
-        var cache = new CacheRequest { AutomationElementMode = AutomationElementMode.None };
-        cache.Add(AutomationElement.BoundingRectangleProperty);
+        _reader ??= new TaskbarButtons();
         var spans = new List<int>();
-        using (cache.Activate())
+        foreach (var (left, top, width, height) in _reader.Read(bar))
         {
-            var buttons = root.FindAll(TreeScope.Descendants, new AndCondition(
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
-                new PropertyCondition(AutomationElement.NativeWindowHandleProperty, 0)));
-            foreach (AutomationElement el in buttons)
+            double right = left + width;
+            if (width <= 0 || height <= 0 || left < br.Left || right > tr.Left
+                || top < br.Top - 1 || top + height > br.Bottom + 1 || width > (br.Right - br.Left) / 2)
             {
-                var r = el.Cached.BoundingRectangle;
-                if (r.IsEmpty || r.Width <= 0 || r.Left < br.Left || r.Right > tr.Left
-                    || r.Top < br.Top - 1 || r.Bottom > br.Bottom + 1 || r.Width > (br.Right - br.Left) / 2)
-                {
-                    continue;
-                }
-
-                spans.Add((int)Math.Floor(r.Left));
-                spans.Add((int)Math.Ceiling(r.Right));
+                continue;
             }
+
+            spans.Add((int)Math.Floor(left));
+            spans.Add((int)Math.Ceiling(right));
         }
 
         return spans.ToArray();
@@ -416,7 +409,7 @@ internal sealed class TaskbarWidget : IDisposable
         using (var g = Graphics.FromImage(bmp))
         {
             g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-            colWidths = columns.Select(c => c.Lines.Max(l => LineWidth(g, l, font, format, batterySize, segGap))).ToArray();
+            colWidths = columns.Select(c => c.Lines.Max(l => LineWidth(g, Widest(l), font, format, batterySize, segGap))).ToArray();
         }
 
         int w = (int)Math.Ceiling(pad + iconPx + gap + colWidths.Sum() + colGap * (columns.Count - 1) + pad);
@@ -477,6 +470,11 @@ internal sealed class TaskbarWidget : IDisposable
             ReleaseDC(IntPtr.Zero, screen);
         }
 
+        if (w > _width && _shown == true)
+        {
+            _grewAt = Environment.TickCount64;
+        }
+
         _width = w;
         _height = h;
         _paintedDpi = dpi;
@@ -526,6 +524,15 @@ internal sealed class TaskbarWidget : IDisposable
         if (showBattery) lines.Add(battery);
         return [new Column(lines, false)];
     }
+
+    /// <summary>
+    /// Yer, sayi en az dort haneli ve hep sifirmis gibi ayrilir: 800, 1600 ve 6400 arasinda genislik
+    /// ve konum degismez.
+    /// </summary>
+    private static List<Seg> Widest(List<Seg> line) =>
+        line[0].Text is { Length: > 0 } number && number.All(char.IsAsciiDigit)
+            ? [new Seg(new string('0', Math.Max(4, number.Length))), .. line.Skip(1)]
+            : line;
 
     private static float LineWidth(Graphics g, List<Seg> line, Font font, StringFormat format, SizeF battery, float segGap)
     {
@@ -666,10 +673,16 @@ internal sealed class TaskbarWidget : IDisposable
         SetShown(true);
     }
 
-    /// <summary>Baska uygulamalarin gorev cubuguna ekledigi seritlerin (or. pil izleyiciler) soluna kayar.</summary>
+    /// <summary>
+    /// Baska uygulamalarin gorev cubuguna ekledigi seritlerin (or. pil izleyiciler) soluna kayar.
+    /// Solumuza yaslanan bir serit, biz genisleyince kisa sure ustumuze biner ve kendisi cekilir; o sirada
+    /// onun soluna atlanmaz, yoksa iki serit yer degistirip geri doner. Cekilmezse sure sonunda atlanir.
+    /// </summary>
     private int StepPastOtherWidgets(int edge, RECT bar, int gap)
     {
         GetWindowThreadProcessId(_taskbar, out uint explorerPid);
+        bool waitForLeft = Environment.TickCount64 - _grewAt < 4000;
+        GetWindowRect(_hwnd, out var mine);
         var others = new List<RECT>();
         for (var child = FindWindowEx(_taskbar, IntPtr.Zero, null, null);
              child != IntPtr.Zero;
@@ -682,6 +695,11 @@ internal sealed class TaskbarWidget : IDisposable
 
             GetWindowThreadProcessId(child, out uint pid);
             if (pid == explorerPid || !GetWindowRect(child, out var r))
+            {
+                continue;
+            }
+
+            if (waitForLeft && r.Left < mine.Left)
             {
                 continue;
             }
