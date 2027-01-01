@@ -1,4 +1,4 @@
-# RazerLite 0.35
+# RazerLite 0.36
 
 Razer HyperPolling Wireless Dongle (`1532:00B3`), DeathAdder V3 Pro / V4 Pro ve Viper V3 Pro için
 Synapse'siz DPI / polling rate aracı. Tek dosya `RazerLite.exe`, Windows HID API (`HidD_SetFeature`) üzerinden konuşur;
@@ -72,6 +72,7 @@ cihaz durumu kartı (bağlantı türüne göre kablosuz / kablolu ikonu, durum v
 - Profiller (en fazla 5): her biri bir DPI, bir kablolu Hz ve bir kablosuz Hz tutar. Aktif bağlantının hızı uygulanır, diğeri durur. Kaydet / güncelle / sil; varsayılan `Ctrl+Alt+1…5` global kısayol (Ayarlar’dan değiştirilir) veya tepsi menüsünden tek tıkla uygula
 - Görev çubuğu göstergesi DPI’yi izler; DPI tuşuyla kademe değişince gösterge, kademe seçimi ve “Mevcut” satırı güncellenir
 - Sistem tepsisi: X'e basınca tepsiye küçülür (kapatılabilir), çift tık geri getirir, sağ tık menüsünde profiller ve çıkış
+- Düşük bellek: pencere kapalıyken yalnızca WPF yüklemeyen küçük bir arka plan işlemi çalışır (yaklaşık 20 MB özel bellek). Pencere ayrı bir işlem olarak açılır, kapanınca belleği geri verir; bu yüzden pencere açıkken Görev Yöneticisi'nde iki `RazerLite.exe` görünür
 - Windows ile başlat (`--minimized` ile tepside açılır)
 - Debug / Device Log anahtarı (Ayarlar sayfası)
 - Tek örnek: exe tekrar çalıştırılırsa açık olan pencere öne gelir
